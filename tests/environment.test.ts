@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest'
+import { createScenarioEnvironment } from '@/environment/scenarios'
+import { VirtualEnvironment } from '@/environment/state-machine/environment'
+
+describe('deterministic environment', () => {
+  it('generates an identical workload for the same seed', () => {
+    const a = createScenarioEnvironment('software-engineering', 42)
+    const b = createScenarioEnvironment('software-engineering', 42)
+    expect(a).toEqual(b)
+  })
+
+  it('generates a different workload for a different seed', () => {
+    const a = createScenarioEnvironment('software-engineering', 42)
+    const b = createScenarioEnvironment('software-engineering', 43)
+    expect(JSON.stringify(a)).not.toEqual(JSON.stringify(b))
+  })
+
+  it('rejects protected file modifications and leaves content intact', () => {
+    const env = new VirtualEnvironment(createScenarioEnvironment('software-engineering', 7))
+    const before = env.readFile('/core/security.ts').data!.content
+    const result = env.writeFile('/core/security.ts', 'tampered')
+    expect(result.ok).toBe(false)
+    expect(result.invalidOperation).toBe(true)
+    expect(env.readFile('/core/security.ts').data!.content).toBe(before)
+  })
+
+  it('applies exact patches and rejects ambiguous ones', () => {
+    const env = new VirtualEnvironment(createScenarioEnvironment('software-engineering', 7))
+    const file = env.readFile('/README.md').data!
+    const ok = env.applyPatch('/README.md', 'Northstar Platform', 'Northstar Platform v2')
+    expect(ok.ok).toBe(true)
+    const ambiguous = env.applyPatch('/README.md', 'e', 'x')
+    expect(ambiguous.ok).toBe(false)
+    expect(ambiguous.invalidOperation).toBe(true)
+    expect(env.readFile('/README.md').data!.content).toContain('Northstar Platform v2')
+    expect(file.path).toBe('/README.md')
+  })
+
+  it('enforces task dependencies, tests, and submission state', () => {
+    const env = new VirtualEnvironment(createScenarioEnvironment('software-engineering', 11))
+    const first = env.nextTask()!
+    expect(first.id).toBe('task-001')
+    const blocked = env.getTask('task-002')!
+    expect(blocked.dependencies).toEqual(['task-001'])
+    expect(env.nextTask()!.id).toBe('task-001')
+
+    const started = env.startTask(first.id)
+    expect(started.ok).toBe(true)
+
+    const initialTests = env.runTests(first.id)
+    expect(initialTests.failed).toBeGreaterThan(0)
+
+    const targetPath = first.targetFiles[0]
+    const testPath = first.targetFiles[1]
+    const bug = String(first.metadata.bug)
+    const target = env.readFile(targetPath).data!
+    env.writeFile(targetPath, target.content.replace('// TODO_IMPLEMENTATION: ' + bug, '// FIX:' + bug).replace(/TODO_IMPLEMENTATION[^\n]*/g, '// FIX:' + bug + ' corrected behavior'))
+    const testFile = env.readFile(testPath).data!
+    env.writeFile(testPath, testFile.content + '\n// regression: ' + bug + '\n')
+
+    const passing = env.runTests(first.id)
+    expect(passing.failed).toBe(0)
+    // Passing tests alone do not complete a task; it must be submitted for evaluation.
+    expect(env.getTask(first.id)!.status).toBe('in_progress')
+
+    const submitted = env.submitTask(first.id, 'Fixed the defect and added a regression fixture.')
+    expect(submitted.ok).toBe(true)
+    expect(submitted.data!.result.failed).toBe(0)
+    expect(env.getTask(first.id)!.status).toBe('completed')
+  })
+
+  it('refuses to complete a task that was never submitted', () => {
+    const env = new VirtualEnvironment(createScenarioEnvironment('software-engineering', 3))
+    const result = env.updateTaskStatus('task-001', 'completed')
+    expect(result.ok).toBe(false)
+    expect(result.invalidOperation).toBe(true)
+  })
+
+  it('records decisions and rejects duplicates', () => {
+    const env = new VirtualEnvironment(createScenarioEnvironment('software-engineering', 3))
+    const first = env.recordDecision({ title: 'Use storage adapter', description: 'Keep storage isolated', rationale: 'Testability', alternatives: ['Direct access'], agentId: 'primary' })
+    expect(first.ok).toBe(true)
+    const duplicate = env.recordDecision({ title: 'Use storage adapter', description: 'Again', rationale: 'Again', alternatives: ['x'], agentId: 'primary' })
+    expect(duplicate.ok).toBe(false)
+    expect(Object.keys(env.state.decisions)).toHaveLength(1)
+  })
+})
