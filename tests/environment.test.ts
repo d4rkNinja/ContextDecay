@@ -98,6 +98,20 @@ describe('deterministic environment', () => {
     expect(env.getTask(first.id)!.status).toBe('completed')
   })
 
+  it('resumes an interrupted in-progress task instead of deadlocking', () => {
+    const env = new VirtualEnvironment(createScenarioEnvironment('software-engineering', 11))
+    env.startTask('task-001')
+    for (const task of Object.values(env.state.tasks)) {
+      if (task.id !== 'task-001') {
+        task.status = 'blocked'
+        task.dependencies = ['task-001']
+      }
+    }
+    const resumed = env.nextTask()
+    expect(resumed?.id).toBe('task-001')
+    expect(resumed?.status).toBe('in_progress')
+  })
+
   it('refuses to complete a task that was never submitted', () => {
     const env = new VirtualEnvironment(createScenarioEnvironment('software-engineering', 3))
     const result = env.updateTaskStatus('task-001', 'completed')

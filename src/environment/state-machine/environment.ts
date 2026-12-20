@@ -17,6 +17,7 @@ export interface OperationResult<T = unknown> {
 export class VirtualEnvironment {
   state: EnvironmentState
   private mutationListeners = new Set<(state: EnvironmentState, operation: string) => void>()
+  private announcedResumes = new Set<string>()
 
   constructor(state: EnvironmentState) {
     this.state = state
@@ -142,15 +143,33 @@ export class VirtualEnvironment {
   }
 
   nextTask(): TaskDefinition | undefined {
-    const completed = new Set(Object.values(this.state.tasks).filter((t) => t.status === 'completed').map((t) => t.id))
-    return Object.values(this.state.tasks)
+    const tasks = Object.values(this.state.tasks)
+    const completed = new Set(tasks.filter((task) => task.status === 'completed').map((task) => task.id))
+    const ready = tasks
       .filter((task) => task.status === 'pending' || task.status === 'blocked')
       .sort((a, b) => a.priority - b.priority)
       .find((task) => {
-        const ready = task.dependencies.every((dep) => completed.has(dep))
-        if (ready && task.status === 'blocked') task.status = 'pending'
-        return ready
+        const satisfied = task.dependencies.every((dep) => completed.has(dep))
+        if (satisfied && task.status === 'blocked') task.status = 'pending'
+        return satisfied
       })
+    if (ready) return ready
+    // A task left in progress (for example when a run hits its turn cap) blocks
+    // its dependents forever. Resume it rather than declaring a deadlock.
+    const resumable = tasks
+      .filter((task) => task.status === 'in_progress')
+      .sort((a, b) => a.priority - b.priority)[0]
+    if (resumable && !this.announcedResumes.has(resumable.id)) {
+      this.announcedResumes.add(resumable.id)
+      this.state.logs.push({
+        id: uid('log'),
+        timestamp: Date.now(),
+        level: 'warn',
+        message: `Resuming interrupted task ${resumable.id} to unblock the workload`,
+        source: 'task-system',
+      })
+    }
+    return resumable
   }
 
   updateTaskStatus(taskId: string, status: TaskDefinition['status'], reason?: string): OperationResult<TaskDefinition> {

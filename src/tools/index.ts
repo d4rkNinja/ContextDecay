@@ -106,6 +106,7 @@ export function createToolCatalog(ctx: ToolRuntimeContext) {
         title: task.title,
         priority: task.priority,
         status: task.status,
+        resumed: task.status === 'in_progress',
         dependencies: task.dependencies,
         taskType: task.taskType,
       })

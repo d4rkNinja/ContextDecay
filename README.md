@@ -83,7 +83,7 @@ Specialists (planner, executor, reviewer, recovery, compaction, optional evaluat
 
 ### Deterministic environment
 
-The virtual project has a filesystem, module dependencies, policies, protected files, tasks with dependencies, bug reports, hidden assertions, test results, decisions and shared/agent memory. Seeded generation makes every model receive an equivalent workload for a given seed. `run_tests` executes deterministic fixture assertions over virtual state, not arbitrary generated JavaScript.
+The virtual project has a filesystem, module dependencies, policies, protected files, tasks with dependencies, bug reports, hidden assertions, test results, decisions and shared/agent memory. If a run leaves a task in progress, the task system resumes it instead of deadlocking its dependents, and a genuinely blocked workload is reported as failed rather than completed. Seeded generation makes every model receive an equivalent workload for a given seed. `run_tests` executes deterministic fixture assertions over virtual state, not arbitrary generated JavaScript.
 
 ### Compaction modes
 
@@ -118,4 +118,4 @@ Each run records model, provider endpoint, SDK version (verified `0.24.0`), scen
 
 ## Verification status
 
-The deterministic engine, SDK integration with the mock model, persistence, exports, replay-video planning, hash routing and browser demo flow are covered by 52 Vitest tests across 9 files plus a Playwright end-to-end test, and the production build succeeds. A live low-budget run against a real provider requires a user-supplied API key and was not executed in this environment.
+The deterministic engine, SDK integration with the mock model, persistence, exports, replay-video planning, hash routing and browser demo flow are covered by 53 Vitest tests across 9 files plus a Playwright end-to-end test, and the production build succeeds. A live low-budget run against a real provider requires a user-supplied API key and was not executed in this environment.

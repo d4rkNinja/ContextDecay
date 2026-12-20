@@ -203,7 +203,9 @@ export class BenchmarkOrchestrator {
         await this.runTrial(config, provider, experiment, trial)
       }
       if (!this.stopped) {
-        experiment.status = 'completed'
+        const stopReason = this.current?.run.stopReason
+        experiment.status = stopReason === 'unrecoverable-error' ? 'failed' : 'completed'
+        if (stopReason === 'unrecoverable-error') experiment.error = 'The workload could not continue: no executable task was available.'
         experiment.endedAt = Date.now()
         this.eventBus.emit({
           experimentId: experiment.id,
@@ -715,7 +717,7 @@ export class BenchmarkOrchestrator {
     }
 
     if (!run.stopReason) run.stopReason = this.stopped ? 'manual-cancellation' : this.current.completed ? 'workload-complete' : 'max-turns'
-    run.status = this.stopped ? 'cancelled' : this.current.completed ? 'completed' : 'completed'
+    run.status = this.stopped ? 'cancelled' : run.stopReason === 'unrecoverable-error' ? 'failed' : 'completed'
     run.endedAt = Date.now()
     tokenTracker.applyToRun(run)
     await this.deps.saveRun(run)
