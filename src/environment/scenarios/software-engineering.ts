@@ -53,7 +53,7 @@ export interface ScenarioOptions {
 }
 
 export function moduleCountForScale(scale = 1): number {
-  return Math.min(30, Math.max(3, Math.round(12 * scale)))
+  return Math.min(60, Math.max(3, Math.round(12 * scale)))
 }
 
 export function taskCountForScale(scale = 1): number {

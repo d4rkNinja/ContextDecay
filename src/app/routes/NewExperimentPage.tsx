@@ -276,6 +276,7 @@ export function NewExperimentPage() {
                   <option value="1">1× · standard</option>
                   <option value="2">2× · extended</option>
                   <option value="3">3× · stress</option>
+                  <option value="5">5× · extreme</option>
                 </Select>
               </Field>
               <NumberField label="Random seed" value={draft.seed} onChange={(value) => updateDraft({ seed: Math.floor(value) })} hint="Same seed + config = equivalent workload." />

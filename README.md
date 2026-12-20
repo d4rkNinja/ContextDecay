@@ -41,7 +41,7 @@ npm run lint        # oxlint
 
 ## Using the app
 
-1. **New experiment**: enter an API key, endpoint, model, API integration (Responses or Chat Completions), context window, compaction strategy, budgets and specialist roles. **Workload scale** (1×–3×) multiplies modules, tasks and artifact size so context pressure can actually be reached: 1× is 12 modules / 25 tasks, 3× is 30 modules / 61 tasks. Use **Test API compatibility** to verify CORS, streaming, usage and tool support.
+1. **New experiment**: enter an API key, endpoint, model, API integration (Responses or Chat Completions), context window, compaction strategy, budgets and specialist roles. **Workload scale** (1×–5×) multiplies modules, tasks and artifact size so context pressure can actually be reached: 1× is 12 modules / 25 tasks, 3× is 30 modules / 61 tasks, 5× is 60 modules / 121 tasks. Use **Test API compatibility** to verify CORS, streaming, usage and tool support.
 2. **Dry-run validation** checks the configuration without executing.
 3. **Start benchmark** runs the real provider. **Run demo** uses the deterministic mock provider and is labeled `DEMO` everywhere; demo results are not model evidence.
 4. **Live workspace**: three resizable panels for topology and agent status, the virtualized event stream, and context/failure inspection. The stream has an auto-scroll toggle, jump-to-latest, and semantic colors per event family (tool, model, failure, compaction, handoff, lifecycle). Pause, resume, cancel active requests (the experiment continues), force compaction, and stop.

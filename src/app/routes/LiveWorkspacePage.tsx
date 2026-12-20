@@ -36,7 +36,15 @@ export function LiveWorkspacePage() {
 
   const experimentId = experiment?.id ?? draft.id
   const lastMetric = metrics.at(-1)
-  const activeContext = lastMetric?.activeContextTokens ?? 0
+  const lastUsageEvent = useMemo(() => {
+    for (let index = events.length - 1; index >= 0; index--) {
+      if (events[index].type === 'model.usage') return events[index]
+    }
+    return undefined
+  }, [events])
+  const usageIsNewer = (lastUsageEvent?.timestamp ?? 0) >= (lastMetric?.timestamp ?? 0)
+  const activeContext = usageIsNewer ? lastUsageEvent?.contextTokens ?? 0 : lastMetric?.activeContextTokens ?? 0
+  const activeContextEstimated = usageIsNewer ? false : lastMetric?.activeContextEstimated
   const contextWindow = draft.provider.contextWindow
   const roles = useMemo<AgentRoleId[]>(() => ['primary', ...(draft.specialists.enabled ? draft.specialists.roles : [])], [draft.specialists])
   const elapsed = run ? formatDuration((run.endedAt ?? Date.now()) - run.startedAt) : '0s'
@@ -72,7 +80,7 @@ export function LiveWorkspacePage() {
         </div>
         <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 font-mono text-[10px] uppercase tracking-wide text-muted-foreground sm:grid-cols-4 xl:grid-cols-7">
           <span>Step <b className="text-foreground">{run?.step ?? 0}</b></span>
-          <span>Context <b className="text-foreground">{formatTokens(activeContext, lastMetric?.activeContextEstimated)}</b></span>
+          <span>Context <b className="text-foreground">{formatTokens(activeContext, activeContextEstimated)}</b></span>
           <span>Tool calls <b className="text-foreground">{run?.toolCalls ?? 0}</b></span>
           <span>Failures <b className="text-foreground">{failures.length}</b></span>
           <span>Compactions <b className="text-foreground">{compactions.length}</b></span>
@@ -133,7 +141,7 @@ export function LiveWorkspacePage() {
           </div>,
 
           <div key="right" className="flex h-full min-h-0 flex-col overflow-y-auto">
-            <PanelHeader title="Context usage" meta={lastMetric?.activeContextEstimated ? 'estimated' : 'provider usage'} />
+            <PanelHeader title="Context usage" meta={activeContextEstimated ? 'estimated' : 'provider usage'} />
             <div className="flex flex-col gap-2 px-3 pb-3">
               <div className="flex items-end justify-between">
                 <span className="font-mono text-xl tracking-tight">{formatTokens(activeContext)}</span>

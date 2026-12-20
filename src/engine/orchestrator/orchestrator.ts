@@ -805,6 +805,10 @@ export class BenchmarkOrchestrator {
           tokenTracker.recordUsage(agentId, event.usage)
           tokenTracker.setActiveContext(event.usage.inputTokens, false)
           run.contextMeasurementMethod = 'provider-usage'
+          // Keep the live UI counters current between outer steps; persistence
+          // still happens at step boundaries.
+          tokenTracker.applyToRun(run)
+          this.callbacks.onRunUpdate?.(run)
           eventBus.emit({
             ...base,
             type: 'model.usage',
