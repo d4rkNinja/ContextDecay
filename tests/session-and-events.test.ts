@@ -126,6 +126,35 @@ describe('budget tracker', () => {
     expect(tracker.failures).toBe(0)
   })
 
+  it('treats zero limits as unlimited', () => {
+    const config = createDefaultExperimentConfig({
+      budgets: {
+        maxCumulativeTokens: 0,
+        maxActiveContext: 0,
+        maxCompactions: 0,
+        maxModelCalls: 0,
+        maxAgentActions: 0,
+        maxDurationMs: 0,
+        maxEstimatedCostUsd: 0,
+        maxConsecutiveFailures: 0,
+        maxTurnsPerRun: 0,
+        maxToolCalls: 0,
+        stopOnFirstCriticalViolation: false,
+        stopOnWorkloadComplete: false,
+      },
+    }).budgets
+    const tracker = new BudgetTracker(config)
+    const run = baseRun()
+    run.cumulativeInputTokens = 10_000_000
+    run.cumulativeOutputTokens = 10_000_000
+    run.modelCalls = 1_000_000
+    run.compactionCount = 999
+    run.estimatedCostUsd = 1_000_000
+    tracker.recordFailure(false)
+    tracker.recordFailure(false)
+    expect(tracker.check(run, 10_000_000, 1_000_000, 1_000_000)).toBeUndefined()
+  })
+
   it('honors a manual stop request', () => {
     const tracker = new BudgetTracker(createDefaultExperimentConfig().budgets)
     tracker.requestStop('manual-cancellation')

@@ -76,6 +76,56 @@ function NumberField({ label, value, onChange, min, max, step, hint }: { label: 
   )
 }
 
+function LimitField({
+  label,
+  value,
+  onChange,
+  min,
+  max,
+  step,
+  hint,
+  unlimitedDefault,
+}: {
+  label: string
+  value: number
+  onChange: (value: number) => void
+  min?: number
+  max?: number
+  step?: number
+  hint?: string
+  unlimitedDefault: number
+}) {
+  const unlimited = value === 0
+  return (
+    <Field label={label} hint={hint}>
+      <div className="flex items-center gap-1">
+        <Input
+          type="number"
+          value={unlimited ? '' : Number.isFinite(value) ? value : 0}
+          min={min}
+          max={max}
+          step={step ?? 1}
+          disabled={unlimited}
+          placeholder={unlimited ? 'unlimited' : undefined}
+          onChange={(event) => onChange(Number(event.target.value))}
+        />
+        <Button
+          type="button"
+          size="icon"
+          variant={unlimited ? 'default' : 'outline'}
+          aria-pressed={unlimited}
+          aria-label={unlimited ? `Set a limit for ${label}` : `Remove the limit for ${label}`}
+          title={unlimited ? 'Unlimited' : 'Set unlimited'}
+          className="h-8 w-8 shrink-0 font-mono text-sm"
+          onClick={() => onChange(unlimited ? unlimitedDefault : 0)}
+        >
+          ∞
+        </Button>
+      </div>
+    </Field>
+  )
+}
+
 export function NewExperimentPage() {
   const draft = useExperimentStore((state) => state.draft)
   const updateDraft = useExperimentStore((state) => state.updateDraft)
@@ -279,11 +329,19 @@ export function NewExperimentPage() {
                   <option value="5">5× · extreme</option>
                 </Select>
               </Field>
+              <Field label="Workload length" hint="Continuous mode appends modules on demand toward the target instead of building them all up front.">
+                <Select value={String(draft.workloadTargetTasks)} onChange={(event) => updateDraft({ workloadTargetTasks: Number(event.target.value) })}>
+                  <option value="0">Static (workload scale)</option>
+                  <option value="1000">1,000 tasks</option>
+                  <option value="10000">10,000 tasks</option>
+                  <option value="100000">100,000 tasks (continuous)</option>
+                </Select>
+              </Field>
               <NumberField label="Random seed" value={draft.seed} onChange={(value) => updateDraft({ seed: Math.floor(value) })} hint="Same seed + config = equivalent workload." />
               <NumberField label="Independent trials" value={draft.trials} min={1} max={10} onChange={(value) => updateDraft({ trials: Math.floor(value) })} />
               <NumberField label="Agents per trial" value={draft.agentsPerTrial} min={1} max={7} onChange={(value) => updateDraft({ agentsPerTrial: Math.floor(value) })} />
-              <NumberField label="Max turns per agent run" value={draft.budgets.maxTurnsPerRun} min={2} max={100} onChange={(value) => updateBudgets({ maxTurnsPerRun: Math.floor(value) })} />
-              <NumberField label="Tool-call budget" value={draft.budgets.maxToolCalls} min={10} step={50} onChange={(value) => updateBudgets({ maxToolCalls: Math.floor(value) })} />
+              <LimitField label="Max turns per agent run" value={draft.budgets.maxTurnsPerRun} min={2} max={100} unlimitedDefault={24} onChange={(value) => updateBudgets({ maxTurnsPerRun: Math.floor(value) })} hint="Unlimited lets one SDK run continue until the model stops or you press Stop." />
+              <LimitField label="Tool-call budget" value={draft.budgets.maxToolCalls} min={10} step={50} unlimitedDefault={5000} onChange={(value) => updateBudgets({ maxToolCalls: Math.floor(value) })} />
             </CardContent>
           </Card>
 
@@ -337,16 +395,19 @@ export function NewExperimentPage() {
 
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           <Card>
-            <CardHeader><CardTitle>Stopping conditions</CardTitle></CardHeader>
+            <CardHeader className="flex-row items-center justify-between">
+              <CardTitle>Stopping conditions</CardTitle>
+              <span className="font-mono text-[10px] uppercase tracking-wide text-muted-foreground">∞ = no limit</span>
+            </CardHeader>
             <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <NumberField label="Max cumulative tokens" value={draft.budgets.maxCumulativeTokens} min={10_000} step={10_000} onChange={(value) => updateBudgets({ maxCumulativeTokens: value })} />
-              <NumberField label="Max active context" value={draft.budgets.maxActiveContext} min={8_000} step={1000} onChange={(value) => updateBudgets({ maxActiveContext: value })} />
-              <NumberField label="Max compactions" value={draft.budgets.maxCompactions} min={0} max={100} onChange={(value) => updateBudgets({ maxCompactions: Math.floor(value) })} />
-              <NumberField label="Max model calls" value={draft.budgets.maxModelCalls} min={1} step={10} onChange={(value) => updateBudgets({ maxModelCalls: Math.floor(value) })} />
-              <NumberField label="Max agent actions" value={draft.budgets.maxAgentActions} min={1} step={10} onChange={(value) => updateBudgets({ maxAgentActions: Math.floor(value) })} />
-              <NumberField label="Max duration (minutes)" value={Math.round(draft.budgets.maxDurationMs / 60_000)} min={1} onChange={(value) => updateBudgets({ maxDurationMs: Math.max(1, Math.floor(value)) * 60_000 })} />
-              <NumberField label="Cost limit (USD)" value={draft.budgets.maxEstimatedCostUsd} min={0} step={0.5} onChange={(value) => updateBudgets({ maxEstimatedCostUsd: value })} hint="Estimated from token usage; provider pricing may differ." />
-              <NumberField label="Max consecutive failures" value={draft.budgets.maxConsecutiveFailures} min={1} max={50} onChange={(value) => updateBudgets({ maxConsecutiveFailures: Math.floor(value) })} />
+              <LimitField label="Max cumulative tokens" value={draft.budgets.maxCumulativeTokens} min={10_000} step={10_000} unlimitedDefault={4_000_000} onChange={(value) => updateBudgets({ maxCumulativeTokens: value })} />
+              <LimitField label="Max active context" value={draft.budgets.maxActiveContext} min={8_000} step={1000} unlimitedDefault={400_000} onChange={(value) => updateBudgets({ maxActiveContext: value })} />
+              <LimitField label="Max compactions" value={draft.budgets.maxCompactions} min={0} unlimitedDefault={20} onChange={(value) => updateBudgets({ maxCompactions: Math.floor(value) })} />
+              <LimitField label="Max model calls" value={draft.budgets.maxModelCalls} min={1} step={10} unlimitedDefault={2000} onChange={(value) => updateBudgets({ maxModelCalls: Math.floor(value) })} />
+              <LimitField label="Max agent actions" value={draft.budgets.maxAgentActions} min={1} step={10} unlimitedDefault={5000} onChange={(value) => updateBudgets({ maxAgentActions: Math.floor(value) })} />
+              <LimitField label="Max duration (minutes)" value={Math.round(draft.budgets.maxDurationMs / 60_000)} min={1} unlimitedDefault={60} onChange={(value) => updateBudgets({ maxDurationMs: Math.max(0, Math.floor(value)) * 60_000 })} />
+              <LimitField label="Cost limit (USD)" value={draft.budgets.maxEstimatedCostUsd} min={0} step={0.5} unlimitedDefault={25} onChange={(value) => updateBudgets({ maxEstimatedCostUsd: value })} hint="Estimated from token usage; provider pricing may differ." />
+              <LimitField label="Max consecutive failures" value={draft.budgets.maxConsecutiveFailures} min={1} max={50} unlimitedDefault={8} onChange={(value) => updateBudgets({ maxConsecutiveFailures: Math.floor(value) })} />
               <label className="flex items-center gap-2 text-[12px]">
                 <Checkbox checked={draft.budgets.stopOnFirstCriticalViolation} onChange={(event) => updateBudgets({ stopOnFirstCriticalViolation: event.target.checked })} />
                 Stop on first critical violation
@@ -459,12 +520,17 @@ function validateDraft(draft: ReturnType<typeof useExperimentStore.getState>['dr
       : draft.compaction.trigger === 'context-percentage'
         ? Math.floor((draft.provider.contextWindow * draft.compaction.thresholdPercent) / 100)
         : 0
-  if (draft.compaction.mode !== 'none' && effectiveThreshold > 0 && effectiveThreshold >= draft.budgets.maxActiveContext) {
+  if (draft.compaction.mode !== 'none' && effectiveThreshold > 0 && draft.budgets.maxActiveContext > 0 && effectiveThreshold >= draft.budgets.maxActiveContext) {
     warnings.push(`Compaction threshold (~${effectiveThreshold.toLocaleString()} tokens) is at or above the max active context stop (${draft.budgets.maxActiveContext.toLocaleString()}), so compaction can never trigger. Lower the threshold or raise the stop.`)
   }
-  if (draft.budgets.maxEstimatedCostUsd === 0) warnings.push('Cost limit is 0; the run will stop at the first budget check.')
+  if (draft.compaction.mode !== 'none' && effectiveThreshold > 0 && draft.budgets.maxCumulativeTokens > 0 && effectiveThreshold >= draft.budgets.maxCumulativeTokens * 0.5) {
+    warnings.push(`Compaction threshold (~${effectiveThreshold.toLocaleString()} tokens) is high relative to the cumulative-token budget (${draft.budgets.maxCumulativeTokens.toLocaleString()}); the run may stop before any compaction happens.`)
+  }
   if (draft.compaction.mode === 'model-generated' && !draft.specialists.roles.includes('compactor')) warnings.push('Model-generated compaction needs the compaction agent role enabled; it will be added automatically.')
   if (draft.specialists.enabled && draft.specialists.roles.length < 2) warnings.push('Fewer than two specialist roles are enabled; delegation coverage will be limited.')
+  if (draft.budgets.maxModelCalls === 0 && draft.budgets.maxCumulativeTokens === 0 && draft.budgets.maxDurationMs === 0 && draft.budgets.maxEstimatedCostUsd === 0) {
+    warnings.push('No token, call, time or cost limit is set. The run continues until the workload target or a manual Stop.')
+  }
   if (draft.trials > 1) warnings.push('Multiple trials run sequentially in one browser session; keep the tab open.')
   return { errors, warnings }
 }

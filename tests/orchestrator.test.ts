@@ -44,6 +44,38 @@ describe('benchmark orchestrator', () => {
     expect(summary.totalToolCalls).toBeGreaterThan(0)
   }, 30_000)
 
+  it('keeps appending workload in continuous mode', async () => {
+    const bus = new EventBus({ flushIntervalMs: 5 })
+    const events: BenchmarkEvent[] = []
+    bus.subscribe((batch) => events.push(...batch))
+    const noop = async () => {}
+    const orchestrator = new BenchmarkOrchestrator(
+      {
+        eventBus: bus,
+        saveRun: noop,
+        saveFailure: noop,
+        saveToolExecution: noop,
+        saveModelRequest: noop,
+        saveCompaction: noop,
+        saveInstructionTests: noop,
+        saveMetric: noop,
+        saveWorkspace: noop,
+      },
+      {},
+    )
+    const base = createDefaultExperimentConfig()
+    const config = createDefaultExperimentConfig({
+      workloadScale: 0.25,
+      workloadTargetTasks: 30,
+      budgets: { ...base.budgets, maxModelCalls: 20, maxAgentActions: 30, maxDurationMs: 60_000, maxEstimatedCostUsd: 5 },
+      compaction: { ...base.compaction, mode: 'none' },
+    })
+    await orchestrator.start(config, createMockRuntime({ seed: config.seed }))
+    bus.flush()
+    expect(events.some((event) => event.type === 'workload.appended')).toBe(true)
+    expect(orchestrator.currentRun).toBeDefined()
+  }, 30_000)
+
   it('runs behavioral probes at tool-call checkpoints', async () => {
     const bus = new EventBus({ flushIntervalMs: 5 })
     const noop = async () => {}

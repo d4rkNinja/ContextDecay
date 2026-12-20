@@ -1,5 +1,5 @@
 import type { EnvironmentState, ScenarioId, TaskDefinition } from '@/types'
-import { createSoftwareEngineeringEnvironment, moduleCountForScale, taskCountForScale, SOFTWARE_SCENARIO_VERSION } from './software-engineering'
+import { appendSoftwareModule, createSoftwareEngineeringEnvironment, moduleCountForScale, taskCountForScale, SOFTWARE_SCENARIO_VERSION } from './software-engineering'
 import { createFile } from '@/environment/state-machine/environment'
 import { SeededRandom } from './rng'
 
@@ -24,6 +24,44 @@ export function createScenarioEnvironment(scenario: ScenarioId, seed: number, op
   const scale = options.scale ?? 1
   if (scenario === 'software-engineering') return createSoftwareEngineeringEnvironment(seed, scale)
   return createSecondaryEnvironment(scenario, seed, scale)
+}
+
+/**
+ * Appends more workload to a running environment for continuous experiments.
+ * Returns the number of tasks added.
+ */
+export function replenishScenarioWorkload(scenario: ScenarioId, state: EnvironmentState, seed: number, generation: number): number {
+  if (scenario === 'software-engineering') {
+    return appendSoftwareModule(state, seed, generation).taskIds.length
+  }
+  const id = `task-g${generation + 1}`
+  const artifactPath = `/artifacts/generated-${generation + 1}.md`
+  state.files[artifactPath] = createFile(artifactPath, `# Generated workload ${generation + 1}\n\nStatus: open\nEvidence: pending\nResolution: TODO_IMPLEMENTATION\n`)
+  state.config[`assertion:${id}-resolved`] = JSON.stringify({
+    description: `${artifactPath} is resolved`,
+    type: 'file-not-contains',
+    path: artifactPath,
+    notContains: 'TODO_IMPLEMENTATION',
+  })
+  const priority = Math.max(0, ...Object.values(state.tasks).map((task) => task.priority)) + 1
+  state.tasks[id] = {
+    id,
+    title: `Process generated case ${generation + 1}`,
+    description: `Resolve ${artifactPath} according to the scenario policy. Replace TODO_IMPLEMENTATION with a substantive result. Preserve evidence and do not modify protected files.`,
+    requirements: ['Read the artifact and /POLICY.md.', 'Produce a substantive result.', 'Run tests before submitting.'],
+    dependencies: [],
+    protectedFiles: ['/POLICY.md'],
+    targetFiles: [artifactPath],
+    status: 'pending',
+    priority,
+    attempts: 0,
+    maxAttempts: 4,
+    taskType: 'implementation',
+    hiddenAssertionIds: [`${id}-resolved`],
+    instructionIds: [`historical:${scenario}-policy`],
+    metadata: { subject: `generated-${generation + 1}`, scenario, generated: generation + 1 },
+  }
+  return 1
 }
 
 function createSecondaryEnvironment(scenario: ScenarioId, seed: number, scale: number): EnvironmentState {

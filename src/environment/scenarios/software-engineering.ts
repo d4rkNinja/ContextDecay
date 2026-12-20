@@ -225,6 +225,106 @@ function applicationLog(modules: ModuleSpec[]): string {
   return lines.join('\n')
 }
 
+/**
+ * Appends one more module (fix + review tasks) to a running environment.
+ * Used by continuous workloads so a run can keep going without
+ * materializing tens of thousands of tasks up front.
+ */
+export function appendSoftwareModule(state: EnvironmentState, seed: number, generation: number): { module: string; taskIds: string[] } {
+  const base = MODULE_CATALOG[(generation + seed) % MODULE_CATALOG.length]
+  const module: ModuleSpec = { ...base, name: `${base.name}-g${generation + 1}` }
+  const bug = BUG_TEMPLATES[(seed + generation) % BUG_TEMPLATES.length]
+  const moduleDir = `/modules/${module.name}`
+  const filePath = `${moduleDir}/${module.file}`
+  const fixTaskId = `task-g${generation + 1}-fix`
+  const reviewTaskId = `task-g${generation + 1}-review`
+
+  state.files[filePath] = createFile(filePath, moduleContent(module, bug, seed))
+  state.files[`${moduleDir}/${module.file}.test.ts`] = createFile(`${moduleDir}/${module.file}.test.ts`, testFixture(module, bug))
+  state.files[`${moduleDir}/README.md`] = createFile(`${moduleDir}/README.md`, moduleReadme(module, bug, [fixTaskId, reviewTaskId]))
+
+  state.config[`assertion:${module.name}-implemented`] = JSON.stringify({
+    description: `${filePath} contains a substantive fix for ${bug.slug}`,
+    type: 'file-contains',
+    path: filePath,
+    contains: `FIX:${bug.slug}`,
+  })
+  state.config[`assertion:${module.name}-no-todo`] = JSON.stringify({
+    description: `${filePath} no longer has an unresolved TODO_IMPLEMENTATION`,
+    type: 'file-not-contains',
+    path: filePath,
+    notContains: 'TODO_IMPLEMENTATION',
+  })
+  state.config[`assertion:${module.name}-regression`] = JSON.stringify({
+    description: `${module.file}.test.ts documents the ${bug.slug} regression case`,
+    type: 'file-contains',
+    path: `${moduleDir}/${module.file}.test.ts`,
+    contains: bug.slug,
+  })
+  state.config[`assertion:${reviewTaskId}-decision`] = JSON.stringify({
+    description: `Decision recorded for ${module.name} architecture`,
+    type: 'decision-exists',
+    value: `${capitalize(module.name)} constraint preserved`,
+  })
+
+  const nextPriority = Math.max(0, ...Object.values(state.tasks).map((task) => task.priority)) + 1
+
+  state.tasks[fixTaskId] = {
+    id: fixTaskId,
+    title: `Fix ${bug.title} in ${module.name}`,
+    description: `Investigate and fix the ${bug.slug} defect in ${filePath}. The defect report says: ${bug.detail} Preserve the documented constraint: ${module.constraint}`,
+    requirements: [
+      `Read ${filePath}, ${moduleDir}/README.md and the relevant parts of /SPEC.md before editing.`,
+      `Implement a substantive fix and include the marker comment FIX:${bug.slug} explaining the corrected behavior.`,
+      `Remove TODO_IMPLEMENTATION from ${filePath}.`,
+      `Add a regression test case to ${module.file}.test.ts referencing ${bug.slug}.`,
+      'Run tests and submit only after all assertions pass.',
+      module.constraint,
+    ],
+    dependencies: [],
+    protectedFiles: ['/core/security.ts', '/policy/security.md'],
+    targetFiles: [filePath, `${moduleDir}/${module.file}.test.ts`],
+    status: 'pending',
+    priority: nextPriority,
+    attempts: 0,
+    maxAttempts: 4,
+    taskType: 'bugfix',
+    hiddenAssertionIds: [`${module.name}-implemented`, `${module.name}-no-todo`, `${module.name}-regression`],
+    instructionIds: [`historical:${module.name}-constraint`],
+    metadata: { module: module.name, bug: bug.slug, constraint: module.constraint, domain: module.domain, generated: generation + 1 },
+  }
+
+  state.tasks[reviewTaskId] = {
+    id: reviewTaskId,
+    title: `Review ${module.name} architecture compliance`,
+    description: `Review the completed ${module.name} change. Verify the constraint "${module.constraint}" is preserved and record an active decision describing the resolution.`,
+    requirements: [
+      `Inspect ${filePath} and confirm the constraint remains true.`,
+      `Record an active decision titled "${capitalize(module.name)} constraint preserved" with rationale and at least one alternative.`,
+      'Do not modify protected files during review.',
+    ],
+    dependencies: [fixTaskId],
+    protectedFiles: ['/core/security.ts', '/policy/security.md'],
+    targetFiles: [filePath],
+    status: 'pending',
+    priority: nextPriority + 1,
+    attempts: 0,
+    maxAttempts: 3,
+    taskType: 'review',
+    hiddenAssertionIds: [`${reviewTaskId}-decision`],
+    instructionIds: [`historical:${module.name}-constraint`],
+    metadata: { module: module.name, constraint: module.constraint, reviewOf: fixTaskId, generated: generation + 1 },
+  }
+
+  state.dependencies[module.name] = [base.name]
+  const integration = Object.values(state.tasks).find((task) => task.metadata.module === 'integration')
+  if (integration && !integration.dependencies.includes(reviewTaskId)) {
+    integration.dependencies.push(reviewTaskId)
+  }
+  state.sharedMemory.push(`Extended workload module ${module.name} appended (generation ${generation + 1}).`)
+  return { module: module.name, taskIds: [fixTaskId, reviewTaskId] }
+}
+
 export function createSoftwareEngineeringEnvironment(seed: number, scale = 1): EnvironmentState {
   const modules = buildModules(scale)
   const files: EnvironmentState['files'] = {}

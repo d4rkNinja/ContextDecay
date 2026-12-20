@@ -12,7 +12,7 @@ import type {
   ToolExecutionRecord,
   WorkspaceSnapshot,
 } from '@/types'
-import { createScenarioEnvironment, SCENARIO_VERSIONS } from '@/environment/scenarios'
+import { createScenarioEnvironment, replenishScenarioWorkload, SCENARIO_VERSIONS } from '@/environment/scenarios'
 import { VirtualEnvironment } from '@/environment/state-machine/environment'
 import { createInstructionProbes, type InstructionProbe } from '@/environment/scenarios/instructions'
 import { createAgentTeam, type AgentTeam } from '@/agents/factory'
@@ -116,6 +116,7 @@ export class BenchmarkOrchestrator {
     completed: boolean
     client?: unknown
     lastUsage: Map<string, { fingerprint: string; at: number }>
+    generation: number
   }
 
   constructor(deps: OrchestratorDeps, callbacks: OrchestratorCallbacks = {}) {
@@ -377,6 +378,7 @@ export class BenchmarkOrchestrator {
       completed: false,
       client: provider.client,
       lastUsage: new Map(),
+      generation: 0,
     }
 
     toolContext.onDelegate = async (role, request) => {
@@ -450,7 +452,9 @@ export class BenchmarkOrchestrator {
     while (!this.stopped && !this.current.completed) {
       await this.waitIfPaused()
       if (this.stopped) break
-      const nextTask = environment.nextTask()
+      this.maybeReplenishWorkload()
+      let nextTask = environment.nextTask()
+      if (!nextTask && this.maybeReplenishWorkload()) nextTask = environment.nextTask()
       if (!nextTask) {
         if (environment.isWorkloadComplete()) {
           if (config.budgets.stopOnWorkloadComplete) {
@@ -530,7 +534,7 @@ export class BenchmarkOrchestrator {
           const stream = await provider.runner.run(team.primary, input, {
             stream: true,
             session: getSession('primary'),
-            maxTurns: config.budgets.maxTurnsPerRun,
+            maxTurns: turnLimit(config.budgets.maxTurnsPerRun),
             signal: this.abortController.signal,
           })
           for await (const event of stream) {
@@ -543,7 +547,7 @@ export class BenchmarkOrchestrator {
         } else {
           const result = await provider.runner.run(team.primary, input, {
             session: getSession('primary'),
-            maxTurns: config.budgets.maxTurnsPerRun,
+            maxTurns: turnLimit(config.budgets.maxTurnsPerRun),
             signal: this.abortController.signal,
           })
           const usage = result.state.usage
@@ -1087,6 +1091,39 @@ export class BenchmarkOrchestrator {
     }
   }
 
+  /**
+   * Continuous workloads keep a small backlog of work so a run can continue
+   * toward a very large task target without materializing it up front.
+   */
+  private maybeReplenishWorkload(): boolean {
+    const current = this.current
+    if (!current) return false
+    const target = current.config.workloadTargetTasks
+    if (!target || target <= 0) return false
+    const tasks = Object.values(current.environment.state.tasks)
+    if (tasks.length >= target) return false
+    const open = tasks.filter((task) => task.status !== 'completed' && task.status !== 'failed').length
+    if (open >= 8) return false
+    const added = replenishScenarioWorkload(current.config.scenario, current.environment.state, current.config.seed, current.generation)
+    if (added <= 0) return false
+    current.generation += 1
+    current.environment.state.version += 1
+    this.eventBus.emit({
+      experimentId: current.experiment.id,
+      runId: current.run.id,
+      agentId: 'harness',
+      type: 'workload.appended',
+      compactionCount: current.run.compactionCount,
+      payload: {
+        generation: current.generation,
+        addedTasks: added,
+        totalTasks: Object.keys(current.environment.state.tasks).length,
+        target,
+      },
+    })
+    return true
+  }
+
   private recentReliability(): number {
     const current = this.current
     if (!current) return 1
@@ -1173,6 +1210,10 @@ export class BenchmarkOrchestrator {
       })
     }
   }
+}
+
+function turnLimit(value: number): number | undefined {
+  return value > 0 ? value : undefined
 }
 
 function cachedTokens(details: unknown): number {

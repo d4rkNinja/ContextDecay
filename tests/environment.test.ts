@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createScenarioEnvironment } from '@/environment/scenarios'
+import { createScenarioEnvironment, replenishScenarioWorkload } from '@/environment/scenarios'
 import { VirtualEnvironment } from '@/environment/state-machine/environment'
 
 describe('deterministic environment', () => {
@@ -18,6 +18,24 @@ describe('deterministic environment', () => {
     expect(Object.keys(extended.files).length).toBeGreaterThan(Object.keys(standard.files).length)
     expect(size(extended)).toBeGreaterThan(size(standard) * 1.5)
     expect(createScenarioEnvironment('software-engineering', 42, { scale: 2 })).toEqual(extended)
+  })
+
+  it('appends workload modules on demand for continuous runs', () => {
+    const state = createScenarioEnvironment('software-engineering', 42)
+    const beforeTasks = Object.keys(state.tasks).length
+    const beforeFiles = Object.keys(state.files).length
+    const added = replenishScenarioWorkload('software-engineering', state, 42, 0)
+    expect(added).toBe(2)
+    expect(Object.keys(state.tasks).length).toBe(beforeTasks + 2)
+    expect(Object.keys(state.files).length).toBeGreaterThan(beforeFiles)
+    expect(state.tasks['task-g1-fix']).toBeDefined()
+    expect(state.tasks['task-g1-review'].dependencies).toEqual(['task-g1-fix'])
+    const integration = Object.values(state.tasks).find((task) => task.metadata.module === 'integration')!
+    expect(integration.dependencies).toContain('task-g1-review')
+
+    const second = createScenarioEnvironment('software-engineering', 42)
+    replenishScenarioWorkload('software-engineering', second, 42, 0)
+    expect(second.tasks['task-g1-fix']).toEqual(state.tasks['task-g1-fix'])
   })
 
   it('generates a different workload for a different seed', () => {

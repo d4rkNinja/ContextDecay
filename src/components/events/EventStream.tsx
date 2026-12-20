@@ -28,7 +28,7 @@ export function eventTone(event: BenchmarkEvent): { border: string; badge: Badge
   if (type.startsWith('model.')) return { border: 'border-l-info', badge: 'outline', family: 'model' }
   if (type === 'handoff') return { border: 'border-l-warning', badge: 'warning', family: 'handoff' }
   if (type === 'budget.reached' || type === 'loop.detected') return { border: 'border-l-warning', badge: 'warning', family: 'budget' }
-  if (type.startsWith('task.') || type.startsWith('run.') || type.startsWith('experiment.')) return { border: 'border-l-foreground', badge: 'default', family: 'lifecycle' }
+  if (type.startsWith('task.') || type.startsWith('run.') || type.startsWith('experiment.') || type.startsWith('workload.')) return { border: 'border-l-foreground', badge: 'default', family: 'lifecycle' }
   if (type.startsWith('checkpoint.')) return { border: 'border-l-info', badge: 'info', family: 'checkpoint' }
   if (type === 'agent.reasoning') return { border: 'border-l-border', badge: 'outline', family: 'reasoning' }
   if (type === 'agent.message') return { border: 'border-l-foreground', badge: 'outline', family: 'agent' }
@@ -73,6 +73,8 @@ export function summarizeEvent(event: BenchmarkEvent): string {
       return `checkpoint ${String(payload.checkpoint)} · passed ${String(payload.passed)} · failed ${String(payload.failed)}`
     case 'budget.reached':
       return String(payload.reason ?? '')
+    case 'workload.appended':
+      return `+${String(payload.addedTasks)} tasks · ${String(payload.totalTasks)}/${String(payload.target)} target`
     case 'experiment.started':
       return `${String(payload.name ?? '')} · seed ${String(payload.seed ?? '')}`
     default:

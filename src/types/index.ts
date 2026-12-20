@@ -111,6 +111,8 @@ export interface ExperimentConfig {
   trials: number
   agentsPerTrial: number
   workloadScale: number
+  /** 0 keeps the static workload; a positive value appends tasks on demand until this target. */
+  workloadTargetTasks: number
   retainRawTranscripts: boolean
   toolFailureRate: number
   pinnedInstructions: string[]
@@ -190,6 +192,7 @@ export type BenchmarkEventType =
   | 'handoff'
   | 'task.started'
   | 'task.completed'
+  | 'workload.appended'
   | 'task.submitted'
   | 'test.failed'
   | 'checkpoint.reached'
