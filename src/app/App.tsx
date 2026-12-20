@@ -104,7 +104,7 @@ export default function App() {
           <div className="flex items-center gap-3">
             {demoMode ? <Badge variant="warning">Demo mode</Badge> : null}
             <StatusDot tone={tone} label={statusText} />
-            <span className="hidden font-mono text-[10px] uppercase tracking-wide text-muted-foreground sm:inline">v0.1.0</span>
+            <span className="hidden font-mono text-[10px] uppercase tracking-wide text-muted-foreground sm:inline">v0.2.0</span>
           </div>
         </header>
         <main className="min-h-0 flex-1 overflow-hidden">

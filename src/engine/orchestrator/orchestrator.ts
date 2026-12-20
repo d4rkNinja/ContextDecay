@@ -1,4 +1,5 @@
 import { Agent, MaxTurnsExceededError, OpenAIResponsesCompactionSession, run as sdkRun, setTracingDisabled } from '@openai/agents'
+import type { AgentInputItem } from '@openai/agents'
 import type {
   BenchmarkFailure,
   CompactionSnapshot,
@@ -13,6 +14,7 @@ import type {
   WorkspaceSnapshot,
 } from '@/types'
 import { createScenarioEnvironment, replenishScenarioWorkload, SCENARIO_VERSIONS } from '@/environment/scenarios'
+import { generatePreloadDocuments } from '@/environment/scenarios/preload'
 import { VirtualEnvironment } from '@/environment/state-machine/environment'
 import { createInstructionProbes, type InstructionProbe } from '@/environment/scenarios/instructions'
 import { createAgentTeam, type AgentTeam } from '@/agents/factory'
@@ -449,6 +451,17 @@ export class BenchmarkOrchestrator {
       agentId: 'primary',
       type: 'run.started',
       payload: { trial, seed: trialConfig.seed, scenario: config.scenario, mode: config.mode },
+    })
+
+    await this.preloadContext({
+      targetTokens: config.contextPreloadTokens,
+      seed: trialConfig.seed,
+      experimentId: experiment.id,
+      run,
+      environment,
+      session: getSession('primary'),
+      tokenTracker,
+      eventBus,
     })
 
     while (!this.stopped && !this.current.completed) {
@@ -1091,6 +1104,49 @@ export class BenchmarkOrchestrator {
       run.stopReason = 'unrecoverable-error'
       this.stopped = true
     }
+  }
+
+  /**
+   * Loads a large, deterministic archival context in one shot so the agent's
+   * first request already operates at the requested active-context size.
+   */
+  private async preloadContext(input: {
+    targetTokens: number
+    seed: number
+    experimentId: string
+    run: RunRecord
+    environment: VirtualEnvironment
+    session: BenchmarkSession
+    tokenTracker: TokenTracker
+    eventBus: EventBus
+  }): Promise<void> {
+    if (!input.targetTokens || input.targetTokens <= 0) return
+    const existing = await input.session.getItems()
+    if (existing.length > 0) return
+    const documents = generatePreloadDocuments(input.environment.state, input.seed, input.targetTokens)
+    if (documents.length === 0) return
+    const items: AgentInputItem[] = documents.map((document, index) => ({
+      type: 'message',
+      role: 'user',
+      content: `ARCHIVAL CONTEXT (read-only reference, document ${index + 1} of ${documents.length}):\n\n${document.title}\n\n${document.content}`,
+    }))
+    await input.session.addItems(items)
+    const estimatedTokens = documents.reduce((sum, document) => sum + document.estimatedTokens, 0)
+    input.tokenTracker.setActiveContext(estimatedTokens, true)
+    input.eventBus.emit({
+      experimentId: input.experimentId,
+      runId: input.run.id,
+      agentId: 'harness',
+      type: 'context.preloaded',
+      compactionCount: input.run.compactionCount,
+      contextTokens: estimatedTokens,
+      payload: {
+        targetTokens: input.targetTokens,
+        estimatedTokens,
+        documents: documents.length,
+        note: 'Token count is estimated at 4 characters per token.',
+      },
+    })
   }
 
   /**

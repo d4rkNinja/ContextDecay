@@ -29,7 +29,7 @@ export function eventTone(event: BenchmarkEvent): { border: string; badge: Badge
   if (type === 'handoff') return { border: 'border-l-warning', badge: 'warning', family: 'handoff' }
   if (type === 'budget.reached' || type === 'loop.detected') return { border: 'border-l-warning', badge: 'warning', family: 'budget' }
   if (type.startsWith('task.') || type.startsWith('run.') || type.startsWith('experiment.') || type.startsWith('workload.')) return { border: 'border-l-foreground', badge: 'default', family: 'lifecycle' }
-  if (type.startsWith('checkpoint.')) return { border: 'border-l-info', badge: 'info', family: 'checkpoint' }
+  if (type.startsWith('checkpoint.') || type.startsWith('context.')) return { border: 'border-l-info', badge: 'info', family: 'context' }
   if (type === 'agent.reasoning') return { border: 'border-l-border', badge: 'outline', family: 'reasoning' }
   if (type === 'agent.message') return { border: 'border-l-foreground', badge: 'outline', family: 'agent' }
   return { border: 'border-l-border', badge: 'outline', family: 'system' }
@@ -71,6 +71,8 @@ export function summarizeEvent(event: BenchmarkEvent): string {
       return String(payload.summary ?? 'task completed')
     case 'checkpoint.reached':
       return `checkpoint ${String(payload.checkpoint)} · passed ${String(payload.passed)} · failed ${String(payload.failed)}`
+    case 'context.preloaded':
+      return `preloaded ~${String(payload.estimatedTokens)} tokens (${String(payload.documents)} documents, target ${String(payload.targetTokens)})`
     case 'budget.reached':
       return String(payload.reason ?? '')
     case 'workload.appended':

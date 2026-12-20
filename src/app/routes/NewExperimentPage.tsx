@@ -348,6 +348,16 @@ export function NewExperimentPage() {
           <Card>
             <CardHeader><CardTitle>Context and compaction</CardTitle></CardHeader>
             <CardContent className="flex flex-col gap-3">
+              <Field label="Context preload (one shot)" hint="Injects this much archival context before the first request, so the agent starts at 800K or 1M active context instead of creeping up. Every later request pays for it too; set the active-context stop to ∞ first.">
+                <Select value={String(draft.contextPreloadTokens)} onChange={(event) => updateDraft({ contextPreloadTokens: Number(event.target.value) })}>
+                  <option value="0">None</option>
+                  <option value="200000">200K tokens</option>
+                  <option value="500000">500K tokens</option>
+                  <option value="800000">800K tokens</option>
+                  <option value="1000000">1M tokens</option>
+                  <option value="2000000">2M tokens</option>
+                </Select>
+              </Field>
               <div className="grid grid-cols-2 gap-2">
                 {COMPACTION_MODES.map((mode) => (
                   <button
@@ -528,6 +538,13 @@ function validateDraft(draft: ReturnType<typeof useExperimentStore.getState>['dr
   }
   if (draft.compaction.mode === 'model-generated' && !draft.specialists.roles.includes('compactor')) warnings.push('Model-generated compaction needs the compaction agent role enabled; it will be added automatically.')
   if (draft.specialists.enabled && draft.specialists.roles.length < 2) warnings.push('Fewer than two specialist roles are enabled; delegation coverage will be limited.')
+  if (draft.contextPreloadTokens > 0) {
+    if (draft.contextPreloadTokens >= draft.provider.contextWindow) errors.push('a context preload below the configured context window')
+    if (draft.budgets.maxActiveContext > 0 && draft.contextPreloadTokens >= draft.budgets.maxActiveContext) {
+      warnings.push('Context preload is at or above the max active context stop, so the run will stop after the first step. Set that limit to ∞ first.')
+    }
+    warnings.push('Context preload is re-sent on every request; expect a large real provider cost.')
+  }
   if (draft.budgets.maxModelCalls === 0 && draft.budgets.maxCumulativeTokens === 0 && draft.budgets.maxDurationMs === 0 && draft.budgets.maxEstimatedCostUsd === 0) {
     warnings.push('No token, call, time or cost limit is set. The run continues until the workload target or a manual Stop.')
   }

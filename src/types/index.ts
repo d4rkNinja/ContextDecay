@@ -113,6 +113,8 @@ export interface ExperimentConfig {
   workloadScale: number
   /** 0 keeps the static workload; a positive value appends tasks on demand until this target. */
   workloadTargetTasks: number
+  /** Injects this many tokens of archival context in one shot before the first request. 0 disables it. */
+  contextPreloadTokens: number
   retainRawTranscripts: boolean
   toolFailureRate: number
   pinnedInstructions: string[]
@@ -196,6 +198,7 @@ export type BenchmarkEventType =
   | 'task.submitted'
   | 'test.failed'
   | 'checkpoint.reached'
+  | 'context.preloaded'
   | 'compaction.started'
   | 'compaction.completed'
   | 'compaction.failed'

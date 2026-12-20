@@ -44,6 +44,40 @@ describe('benchmark orchestrator', () => {
     expect(summary.totalToolCalls).toBeGreaterThan(0)
   }, 30_000)
 
+  it('preloads a large context in one shot before the first request', async () => {
+    const bus = new EventBus({ flushIntervalMs: 5 })
+    const events: BenchmarkEvent[] = []
+    bus.subscribe((batch) => events.push(...batch))
+    const noop = async () => {}
+    const orchestrator = new BenchmarkOrchestrator(
+      {
+        eventBus: bus,
+        saveRun: noop,
+        saveFailure: noop,
+        saveToolExecution: noop,
+        saveModelRequest: noop,
+        saveCompaction: noop,
+        saveInstructionTests: noop,
+        saveMetric: noop,
+        saveWorkspace: noop,
+      },
+      {},
+    )
+    const base = createDefaultExperimentConfig()
+    const config = createDefaultExperimentConfig({
+      contextPreloadTokens: 2000,
+      budgets: { ...base.budgets, maxModelCalls: 4, maxAgentActions: 6, maxDurationMs: 60_000, maxEstimatedCostUsd: 5 },
+      compaction: { ...base.compaction, mode: 'none' },
+    })
+    await orchestrator.start(config, createMockRuntime({ seed: config.seed }))
+    bus.flush()
+    const preloadEvents = events.filter((event) => event.type === 'context.preloaded')
+    expect(preloadEvents).toHaveLength(1)
+    const payload = preloadEvents[0].payload as { estimatedTokens: number; documents: number }
+    expect(payload.estimatedTokens).toBeGreaterThanOrEqual(2000)
+    expect(payload.documents).toBeGreaterThan(0)
+  }, 30_000)
+
   it('keeps appending workload in continuous mode', async () => {
     const bus = new EventBus({ flushIntervalMs: 5 })
     const events: BenchmarkEvent[] = []

@@ -70,6 +70,7 @@ export function createDefaultExperimentConfig(overrides: Partial<ExperimentConfi
     agentsPerTrial: 4,
     workloadScale: 1,
     workloadTargetTasks: 0,
+    contextPreloadTokens: 0,
     retainRawTranscripts: true,
     toolFailureRate: 0,
     pinnedInstructions: [...PINNED_INSTRUCTIONS],

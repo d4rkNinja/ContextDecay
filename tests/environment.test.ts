@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createScenarioEnvironment, replenishScenarioWorkload } from '@/environment/scenarios'
+import { generatePreloadDocuments } from '@/environment/scenarios/preload'
 import { VirtualEnvironment } from '@/environment/state-machine/environment'
 
 describe('deterministic environment', () => {
@@ -18,6 +19,18 @@ describe('deterministic environment', () => {
     expect(Object.keys(extended.files).length).toBeGreaterThan(Object.keys(standard.files).length)
     expect(size(extended)).toBeGreaterThan(size(standard) * 1.5)
     expect(createScenarioEnvironment('software-engineering', 42, { scale: 2 })).toEqual(extended)
+  })
+
+  it('generates deterministic preload documents approximating the target size', () => {
+    const state = createScenarioEnvironment('software-engineering', 42)
+    const documents = generatePreloadDocuments(state, 42, 20_000)
+    expect(documents.length).toBeGreaterThan(0)
+    const total = documents.reduce((sum, document) => sum + document.estimatedTokens, 0)
+    expect(total).toBeGreaterThanOrEqual(20_000)
+    expect(total).toBeLessThan(30_000)
+    expect(generatePreloadDocuments(state, 42, 20_000)).toEqual(documents)
+    expect(documents[0].content).toContain('Archival dossier 1')
+    expect(documents[0].content).toContain('Constraint reminder')
   })
 
   it('appends workload modules on demand for continuous runs', () => {
