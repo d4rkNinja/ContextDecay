@@ -241,6 +241,7 @@ export function NewExperimentPage() {
                 <Badge variant={capabilities.toolCalling ? 'success' : 'outline'}>Tool calling {capabilities.toolCalling ? 'ok' : 'unverified'}</Badge>
                 <Badge variant={capabilities.usage ? 'success' : 'outline'}>Usage {capabilities.usage ? 'reported' : 'unverified'}</Badge>
                 <Badge variant={capabilities.reasoning ? 'info' : 'outline'}>Reasoning {capabilities.reasoning ? 'reported' : 'n/a'}</Badge>
+                {capabilities.warning ? <span className="w-full font-mono text-[11px] text-warning">{capabilities.warning}</span> : null}
                 {capabilities.error ? <span className="w-full font-mono text-[11px] text-destructive">{capabilities.error}</span> : null}
               </div>
             ) : null}

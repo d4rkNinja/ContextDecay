@@ -494,6 +494,7 @@ export interface ProviderCapabilities {
   reasoning: boolean
   cors: boolean
   error?: string
+  warning?: string
 }
 
 export const DEFAULT_COMPACTION_PROMPT = `You are a context compaction agent.
