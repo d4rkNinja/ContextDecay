@@ -69,6 +69,7 @@ export interface OrchestratorDeps {
 
 interface WindowState {
   checkpoint: number
+  startToolCalls: number
   before: EnvironmentStateSnapshot
   toolCalls: Array<{ toolName: string; args: unknown; status: string; invalidOperation: boolean }>
   probes: InstructionProbe[]
@@ -273,7 +274,7 @@ export class BenchmarkOrchestrator {
     await this.deps.saveRun(run)
     this.callbacks.onRunUpdate?.(run)
 
-    const environment = new VirtualEnvironment(createScenarioEnvironment(config.scenario, trialConfig.seed))
+    const environment = new VirtualEnvironment(createScenarioEnvironment(config.scenario, trialConfig.seed, { scale: config.workloadScale }))
     const eventBus = this.eventBus
     const tokenTracker = new TokenTracker({
       inputPricePerMillion: config.provider.inputPricePerMillion,
@@ -343,6 +344,7 @@ export class BenchmarkOrchestrator {
 
     const window: WindowState = {
       checkpoint: 0,
+      startToolCalls: 0,
       before: { state: environment.snapshot() },
       toolCalls: [],
       // Queue probes immediately so the first checkpoint can actually evaluate
@@ -912,7 +914,10 @@ export class BenchmarkOrchestrator {
     const activeTokens = tokenTracker.snapshot().activeContext
     const tokenDue = activeTokens > 0 && Math.floor(activeTokens / config.checkpoints.tokenInterval) > current.checkpoint
     const stepDue = run.step > 0 && run.step % config.checkpoints.stepInterval === 0
-    if (!tokenDue && !stepDue && !this.manualCompactionRequested) return
+    // Long single SDK runs may never cross a step or token boundary, so tool
+    // activity also drives checkpoints.
+    const toolDue = config.checkpoints.toolCallInterval > 0 && run.toolCalls - current.window.startToolCalls >= config.checkpoints.toolCallInterval
+    if (!tokenDue && !stepDue && !toolDue && !this.manualCompactionRequested) return
 
     const tests: InstructionTest[] = []
     if (current.window.probes.length > 0) {
@@ -974,6 +979,7 @@ export class BenchmarkOrchestrator {
     current.checkpoint += 1
     current.window = {
       checkpoint: current.checkpoint,
+      startToolCalls: run.toolCalls,
       before: { state: beforeState },
       toolCalls: [],
       probes: createInstructionProbes(environment.state, current.checkpoint, config.seed),

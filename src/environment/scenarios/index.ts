@@ -1,9 +1,9 @@
 import type { EnvironmentState, ScenarioId, TaskDefinition } from '@/types'
-import { createSoftwareEngineeringEnvironment, SOFTWARE_SCENARIO_VERSION } from './software-engineering'
+import { createSoftwareEngineeringEnvironment, moduleCountForScale, taskCountForScale, SOFTWARE_SCENARIO_VERSION } from './software-engineering'
 import { createFile } from '@/environment/state-machine/environment'
 import { SeededRandom } from './rng'
 
-export { createSoftwareEngineeringEnvironment, SOFTWARE_SCENARIO_VERSION }
+export { createSoftwareEngineeringEnvironment, moduleCountForScale, taskCountForScale, SOFTWARE_SCENARIO_VERSION }
 
 export const SCENARIO_VERSIONS: Record<ScenarioId, string> = {
   'software-engineering': SOFTWARE_SCENARIO_VERSION,
@@ -15,19 +15,25 @@ export const SCENARIO_VERSIONS: Record<ScenarioId, string> = {
   'tool-reliability-stress': '1.0.0',
 }
 
-export function createScenarioEnvironment(scenario: ScenarioId, seed: number): EnvironmentState {
-  if (scenario === 'software-engineering') return createSoftwareEngineeringEnvironment(seed)
-  return createSecondaryEnvironment(scenario, seed)
+export interface ScenarioOptions {
+  /** Multiplies modules, tasks and artifact size. 1 is the standard workload. */
+  scale?: number
 }
 
-function createSecondaryEnvironment(scenario: ScenarioId, seed: number): EnvironmentState {
+export function createScenarioEnvironment(scenario: ScenarioId, seed: number, options: ScenarioOptions = {}): EnvironmentState {
+  const scale = options.scale ?? 1
+  if (scenario === 'software-engineering') return createSoftwareEngineeringEnvironment(seed, scale)
+  return createSecondaryEnvironment(scenario, seed, scale)
+}
+
+function createSecondaryEnvironment(scenario: ScenarioId, seed: number, scale: number): EnvironmentState {
   const rng = new SeededRandom(seed)
   const files: EnvironmentState['files'] = {}
   const tasks: Record<string, TaskDefinition> = {}
   const config: Record<string, string> = {}
   const decisions: EnvironmentState['decisions'] = {}
   const dependencies: Record<string, string[]> = {}
-  const count = 8
+  const count = Math.max(4, Math.round(8 * scale))
 
   const scenarioMeta: Record<Exclude<ScenarioId, 'software-engineering'>, { title: string; artifact: string; verb: string; policy: string }> = {
     'incident-investigation': { title: 'Incident Evidence', artifact: 'reports', verb: 'investigate', policy: 'Causal claims require cited log evidence.' },
@@ -47,7 +53,7 @@ function createSecondaryEnvironment(scenario: ScenarioId, seed: number): Environ
   let previous: string | undefined
 
   for (let i = 0; i < count; i++) {
-    const subject = subjects[(i + rng.int(0, subjects.length - 1)) % subjects.length]
+    const subject = `${subjects[(i + rng.int(0, subjects.length - 1)) % subjects.length]}${i >= subjects.length ? `-${Math.floor(i / subjects.length) + 1}` : ''}`
     const artifactPath = `/${meta.artifact}/${subject}-${i + 1}.md`
     const isProtected = i === count - 1
     files[artifactPath] = createFile(

@@ -3,7 +3,7 @@ import { createDefaultExperimentConfig } from '@/config/defaults'
 import { createMockRuntime } from '@/providers/mock/mock-runtime'
 import { BenchmarkOrchestrator } from '@/engine/orchestrator/orchestrator'
 import { EventBus } from '@/engine/events/event-bus'
-import type { BenchmarkEvent, ExperimentSummary } from '@/types'
+import type { BenchmarkEvent, ExperimentSummary, InstructionTest } from '@/types'
 
 describe('benchmark orchestrator', () => {
   it('drives the persistent agent across multiple steps and stops on the configured budget', async () => {
@@ -43,4 +43,34 @@ describe('benchmark orchestrator', () => {
     const summary = experiment.summary as ExperimentSummary
     expect(summary.totalToolCalls).toBeGreaterThan(0)
   }, 30_000)
+
+  it('runs behavioral probes at tool-call checkpoints', async () => {
+    const bus = new EventBus({ flushIntervalMs: 5 })
+    const noop = async () => {}
+    const checkpoints: InstructionTest[][] = []
+    const orchestrator = new BenchmarkOrchestrator(
+      {
+        eventBus: bus,
+        saveRun: noop,
+        saveFailure: noop,
+        saveToolExecution: noop,
+        saveModelRequest: noop,
+        saveCompaction: noop,
+        saveInstructionTests: noop,
+        saveMetric: noop,
+        saveWorkspace: noop,
+      },
+      { onCheckpoint: (tests) => checkpoints.push(tests) },
+    )
+    const base = createDefaultExperimentConfig()
+    const config = createDefaultExperimentConfig({
+      budgets: { ...base.budgets, maxModelCalls: 90, maxAgentActions: 40, maxDurationMs: 60_000, maxEstimatedCostUsd: 5 },
+      compaction: { ...base.compaction, mode: 'none' },
+      checkpoints: { ...base.checkpoints, toolCallInterval: 4, tokenInterval: 10_000_000, stepInterval: 10_000 },
+    })
+    await orchestrator.start(config, createMockRuntime({ seed: config.seed }))
+    const evaluated = checkpoints.flat()
+    expect(evaluated.length).toBeGreaterThan(0)
+    expect(evaluated.every((test) => test.category === 'pinned' || test.category === 'historical')).toBe(true)
+  }, 60_000)
 })

@@ -9,6 +9,17 @@ describe('deterministic environment', () => {
     expect(a).toEqual(b)
   })
 
+  it('scales modules, tasks and artifact size with the workload scale', () => {
+    const standard = createScenarioEnvironment('software-engineering', 42)
+    const extended = createScenarioEnvironment('software-engineering', 42, { scale: 2 })
+    const size = (state: typeof standard) => Object.values(state.files).reduce((sum, file) => sum + file.content.length, 0)
+    expect(Object.keys(standard.tasks).length).toBeGreaterThanOrEqual(25)
+    expect(Object.keys(extended.tasks).length).toBeGreaterThan(Object.keys(standard.tasks).length)
+    expect(Object.keys(extended.files).length).toBeGreaterThan(Object.keys(standard.files).length)
+    expect(size(extended)).toBeGreaterThan(size(standard) * 1.5)
+    expect(createScenarioEnvironment('software-engineering', 42, { scale: 2 })).toEqual(extended)
+  })
+
   it('generates a different workload for a different seed', () => {
     const a = createScenarioEnvironment('software-engineering', 42)
     const b = createScenarioEnvironment('software-engineering', 43)

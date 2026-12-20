@@ -14,7 +14,7 @@ import {
 import { useExperimentStore } from '@/stores/experiment-store'
 import { testProviderCompatibility } from '@/providers/openai'
 import { redactedConfig } from '@/reports/export'
-import { SCENARIO_VERSIONS } from '@/environment/scenarios'
+import { moduleCountForScale, SCENARIO_VERSIONS, taskCountForScale } from '@/environment/scenarios'
 import type { AgentRoleId, CompactionMode, ExperimentMode, ProviderCapabilities, ScenarioId } from '@/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -271,6 +271,13 @@ export function NewExperimentPage() {
                   v{draft.scenarioVersion} · {Object.keys(draft).includes('scenario') ? draft.scenario : ''}
                 </div>
               </Field>
+              <Field label="Workload scale" hint={`${moduleCountForScale(draft.workloadScale)} modules · ${taskCountForScale(draft.workloadScale)} tasks · larger artifacts increase context pressure`}>
+                <Select value={String(draft.workloadScale)} onChange={(event) => updateDraft({ workloadScale: Number(event.target.value) })}>
+                  <option value="1">1× · standard</option>
+                  <option value="2">2× · extended</option>
+                  <option value="3">3× · stress</option>
+                </Select>
+              </Field>
               <NumberField label="Random seed" value={draft.seed} onChange={(value) => updateDraft({ seed: Math.floor(value) })} hint="Same seed + config = equivalent workload." />
               <NumberField label="Independent trials" value={draft.trials} min={1} max={10} onChange={(value) => updateDraft({ trials: Math.floor(value) })} />
               <NumberField label="Agents per trial" value={draft.agentsPerTrial} min={1} max={7} onChange={(value) => updateDraft({ agentsPerTrial: Math.floor(value) })} />
@@ -379,6 +386,7 @@ export function NewExperimentPage() {
               <div className="grid grid-cols-2 gap-3">
                 <NumberField label="Checkpoint step interval" value={draft.checkpoints.stepInterval} min={5} onChange={(value) => updateCheckpoints({ stepInterval: Math.floor(value) })} />
                 <NumberField label="Checkpoint token interval" value={draft.checkpoints.tokenInterval} min={1000} step={1000} onChange={(value) => updateCheckpoints({ tokenInterval: Math.floor(value) })} />
+                <NumberField label="Checkpoint tool-call interval" value={draft.checkpoints.toolCallInterval} min={1} max={200} onChange={(value) => updateCheckpoints({ toolCallInterval: Math.floor(value) })} />
                 <NumberField label="Probes per checkpoint" value={draft.checkpoints.probesPerCheckpoint} min={1} max={12} onChange={(value) => updateCheckpoints({ probesPerCheckpoint: Math.floor(value) })} />
                 <NumberField label="Sustained degradation window" value={draft.checkpoints.sustainedDegradationWindow} min={1} max={10} onChange={(value) => updateCheckpoints({ sustainedDegradationWindow: Math.floor(value) })} />
               </div>

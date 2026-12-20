@@ -90,6 +90,7 @@ export interface SpecialistConfig {
 export interface CheckpointConfig {
   tokenInterval: number
   stepInterval: number
+  toolCallInterval: number
   compactionInterval: number
   probesPerCheckpoint: number
   sustainedDegradationWindow: number
@@ -109,6 +110,7 @@ export interface ExperimentConfig {
   checkpoints: CheckpointConfig
   trials: number
   agentsPerTrial: number
+  workloadScale: number
   retainRawTranscripts: boolean
   toolFailureRate: number
   pinnedInstructions: string[]
