@@ -40,12 +40,30 @@ export interface ProviderConfig {
   model: string
   apiType: ApiType
   contextWindow: number
+  /**
+   * Retries applied per model request (429, 408, 409 and 5xx responses and
+   * connection failures) by both the OpenAI client and the Agents SDK.
+   * `0` disables retries entirely.
+   */
   maxRetries: number
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high'
   temperature?: number
   maxOutputTokens: number
   streaming: boolean
+  /**
+   * Rolling 60-second input-token budget (ITPM). Requests are paced so the
+   * sum of input tokens sent in any 60s window stays below this limit,
+   * which keeps sustained large-context runs under free-tier buckets such
+   * as SubQ's 5M ITPM tier. `0` disables pacing.
+   */
+  inputTokensPerMinute?: number
+  /** First retry backoff in milliseconds; later attempts grow exponentially. */
+  retryBaseDelayMs?: number
+  /** Upper bound for a single retry backoff in milliseconds. */
+  retryMaxDelayMs?: number
   inputPricePerMillion: number
+  /** Price per million cached input tokens. Defaults to 10% of the input price. */
+  cachedInputPricePerMillion?: number
   outputPricePerMillion: number
 }
 
@@ -115,6 +133,12 @@ export interface ExperimentConfig {
   workloadTargetTasks: number
   /** Injects this many tokens of archival context in one shot before the first request. 0 disables it. */
   contextPreloadTokens: number
+  /**
+   * Plants task-referenced configuration updates inside the preload so the
+   * run tests cross-window state tracking, not just distractor immunity.
+   * Defaults to true when preloading; set false for a pure-noise control.
+   */
+  preloadPlantTaskUpdates?: boolean
   retainRawTranscripts: boolean
   toolFailureRate: number
   pinnedInstructions: string[]
@@ -163,6 +187,12 @@ export interface RunRecord {
   compactionCount: number
   failureCount: number
   estimatedCostUsd: number
+  /** 429/backoff retries issued by the provider layers during this run. */
+  rateLimitRetries?: number
+  /** How many times the ITPM pacer delayed a request in this run. */
+  rateLimitPacingDelays?: number
+  /** Total milliseconds spent waiting on the ITPM pacer in this run. */
+  rateLimitPacingWaitMs?: number
   stopReason?: string
   sdkVersion: string
   scenarioVersion: string
@@ -187,6 +217,7 @@ export type BenchmarkEventType =
   | 'model.request.started'
   | 'model.request.completed'
   | 'model.request.failed'
+  | 'model.retry'
   | 'model.usage'
   | 'tool.started'
   | 'tool.executed'

@@ -30,6 +30,10 @@ const RAW_TOOL_PATTERNS = [
   /<function_call>/i,
   /<invoke\s/i,
   /<isqml/i,
+  // Savant-style leak formats use a pipe instead of the letter I:
+  // `<</|SQML| parameter>`, `</|SQML| invoke>`, `<|tool_use|>`, `</|tool_calls|>`.
+  /<\/?\|?(?:tool_use|tool_calls?|tool_name|tool_input|sqml|dsml)\b/i,
+  /<\/?\|?(?:invoke|parameter|arguments?)\b[^>]*>/i,
   /```(?:json|xml)?\s*\{\s*"(?:name|tool|function)"\s*:/i,
   /\{\s*"name"\s*:\s*"[a-z_]+",\s*"arguments"\s*:/i,
   /\bfunctions\.[a-z_]+\s*\(/i,

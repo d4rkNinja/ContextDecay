@@ -42,6 +42,7 @@ import {
 import { summarizeExperiment, computeScores } from '@/evaluation/scoring/scoring'
 import { uid, hashString, stableStringify } from '@/lib/utils'
 import type { AgentRuntime } from '@/providers/runtime'
+import { RateLimitTracker, retryableStatusOf } from '@/providers/rate-limit'
 import { sanitizeError } from '@/providers/openai'
 
 setTracingDisabled(true)
@@ -73,9 +74,23 @@ interface WindowState {
   checkpoint: number
   startToolCalls: number
   before: EnvironmentStateSnapshot
-  toolCalls: Array<{ toolName: string; args: unknown; status: string; invalidOperation: boolean }>
+  toolCalls: Array<{ toolName: string; args: unknown; status: string; invalidOperation: boolean; id?: string }>
   probes: InstructionProbe[]
   startedAt: number
+}
+
+type ToolCallRecord = WindowState['toolCalls'][number]
+
+/**
+ * A compaction whose after-reliability cannot be measured yet. The snapshot
+ * is persisted immediately with `reliableBefore` only; once the next
+ * checkpoint runs its probes (the first model turns after compaction), the
+ * snapshot is backfilled and persisted again.
+ */
+interface PendingCompaction {
+  snapshot: CompactionSnapshot
+  /** Checkpoint number whose instruction tests measure post-compaction reliability. */
+  checkpoint: number
 }
 
 interface EnvironmentStateSnapshot {
@@ -112,11 +127,22 @@ export class BenchmarkOrchestrator {
     failures: BenchmarkFailure[]
     instructionTests: InstructionTest[]
     compactions: CompactionSnapshot[]
+    /**
+     * Every tool execution in the run, in order. `window.toolCalls` resets
+     * at each checkpoint, so summaries must use this run-level list or
+     * earlier checkpoint windows silently drop out of toolReliability.
+     */
+    allToolCalls: ToolCallRecord[]
+    /** Compactions awaiting post-compaction probe results. */
+    pendingCompactions: PendingCompaction[]
     metrics: MetricSample[]
     lastModelRequestId?: string
     lastAssistantText: string
     completed: boolean
     client?: unknown
+    /** Provider retry/pacing counters, when the runtime exposes them. */
+    rateLimit?: RateLimitTracker
+    lastRateLimitSnapshot?: { retries: number; pacingDelays: number }
     lastUsage: Map<string, { fingerprint: string; at: number }>
     generation: number
   }
@@ -283,6 +309,7 @@ export class BenchmarkOrchestrator {
     const eventBus = this.eventBus
     const tokenTracker = new TokenTracker({
       inputPricePerMillion: config.provider.inputPricePerMillion,
+      cachedInputPricePerMillion: config.provider.cachedInputPricePerMillion,
       outputPricePerMillion: config.provider.outputPricePerMillion,
     })
     const budgetTracker = new BudgetTracker(config.budgets)
@@ -377,10 +404,13 @@ export class BenchmarkOrchestrator {
       failures: [],
       instructionTests: [],
       compactions: [],
+      allToolCalls: [],
+      pendingCompactions: [],
       metrics: [],
       lastAssistantText: '',
       completed: false,
       client: provider.client,
+      rateLimit: provider.rateLimit,
       lastUsage: new Map(),
       generation: 0,
     }
@@ -424,6 +454,7 @@ export class BenchmarkOrchestrator {
         maxTurns: 4,
         signal: this.abortController.signal,
       })
+      this.emitRateLimitChanges(role)
       let finalText = ''
       for await (const event of stream) {
         await this.ingestEvent(event, role)
@@ -462,6 +493,7 @@ export class BenchmarkOrchestrator {
       session: getSession('primary'),
       tokenTracker,
       eventBus,
+      plantTaskUpdates: config.preloadPlantTaskUpdates,
     })
 
     while (!this.stopped && !this.current.completed) {
@@ -672,21 +704,35 @@ export class BenchmarkOrchestrator {
           continue
         }
         budgetTracker.recordFailure(false)
+        // A 429 that survived provider retries means the bucket is still
+        // saturated; surface it as a retry event (not a generic failure)
+        // and let the outer loop continue so the pacer/exponential backoff
+        // has time to drain the window. The run still stops via the
+        // consecutive-failure budget, so this cannot spin forever.
+        const retryStatus = retryableStatusOf(error)
+        const isRateLimited = retryStatus === 429
         eventBus.emit({
           experimentId: experiment.id,
           runId: run.id,
           agentId: 'harness',
-          type: 'system.warning',
-          severity: 'error',
-          payload: { message: 'Agent run failed', error: requestRecord.error },
+          type: isRateLimited ? 'model.retry' : 'system.warning',
+          severity: isRateLimited ? 'warning' : 'error',
+          compactionCount: run.compactionCount,
+          payload: isRateLimited
+            ? { message: 'Model request rate-limited after provider retries; continuing after backoff.', error: requestRecord.error, status: retryStatus }
+            : { message: 'Agent run failed', error: requestRecord.error },
         })
       } finally {
         await this.deps.saveModelRequest(requestRecord)
       }
 
       tokenTracker.applyToRun(run)
+      this.current.rateLimit?.applyToRun(run)
       this.absorbToolFailures(toolContext, 'primary')
-      this.current.window.toolCalls.push(...toolContext.toolCalls.splice(0))
+      const drainedToolCalls = toolContext.toolCalls.splice(0)
+      this.current.window.toolCalls.push(...drainedToolCalls)
+      this.current.allToolCalls.push(...drainedToolCalls)
+      this.emitRateLimitChanges('primary')
       const stateHash = environment.hash()
       this.current.recentStateHashes.push(stateHash)
       this.current.recentToolKeys.push(`${run.step}:${run.toolCalls}`)
@@ -827,6 +873,7 @@ export class BenchmarkOrchestrator {
           // Keep the live UI counters current between outer steps; persistence
           // still happens at step boundaries.
           tokenTracker.applyToRun(run)
+          current.rateLimit?.applyToRun(run)
           this.callbacks.onRunUpdate?.(run)
           eventBus.emit({
             ...base,
@@ -865,8 +912,13 @@ export class BenchmarkOrchestrator {
       await this.recordFailure(createFailure(this.detectorContext(agentId), detection), agentId)
     }
     for (const call of toolContext.toolCalls) {
+      // Stamp a stable id onto the shared call record so scoring can cite
+      // the exact execution. absorbToolFailures runs before the drain that
+      // appends to allToolCalls, so the id is in place by then.
+      const callId = (call as { id?: string }).id ?? uid('tool')
+      ;(call as { id?: string }).id = callId
       const record: ToolExecutionRecord = {
-        id: uid('tool'),
+        id: callId,
         experimentId: current.experiment.id,
         runId: current.run.id,
         agentId,
@@ -885,6 +937,86 @@ export class BenchmarkOrchestrator {
       }
       await this.deps.saveToolExecution(record)
     }
+  }
+
+  /**
+   * Emits a `model.retry` event when the provider's retry/pacing counters
+   * move, so 429 backoffs and ITPM pacing waits are visible in the stream
+   * instead of looking like unexplained latency or a hard failure.
+   */
+  private emitRateLimitChanges(agentId: string) {
+    const current = this.current
+    if (!current?.rateLimit) return
+    const snapshot = current.rateLimit.snapshot()
+    const previous = current.lastRateLimitSnapshot
+    if (previous && previous.retries === snapshot.retries && previous.pacingDelays === snapshot.pacingDelays) return
+    current.lastRateLimitSnapshot = snapshot
+    current.rateLimit.applyToRun(current.run)
+    this.eventBus.emit({
+      experimentId: current.experiment.id,
+      runId: current.run.id,
+      agentId,
+      type: 'model.retry',
+      compactionCount: current.run.compactionCount,
+      contextTokens: current.tokenTracker.snapshot().activeContext,
+      cumulativeTokens: current.tokenTracker.snapshot().cumulativeTotal,
+      payload: snapshot,
+    })
+    this.callbacks.onRunUpdate?.(current.run)
+  }
+
+  /** Run-level tool executions mapped for scoring (all checkpoint windows). */
+  private toolExecutionsForScoring() {
+    const current = this.current!
+    return current.allToolCalls.map((call, index) => ({
+      status: call.status as 'success' | 'failed',
+      invalidOperation: call.invalidOperation,
+      id: call.id ?? `tool-${index}`,
+    }))
+  }
+
+  /**
+   * Backfills `reliableAfter` for pending compactions using the instruction
+   * tests from the first checkpoint that ran after the compaction, then runs
+   * compaction-regression detection. This replaces the old logic that read
+   * tests for the *current* checkpoint inside `maybeCompact()` — at that
+   * point the checkpoint had just been incremented and no post-compaction
+   * model turn had run, so the test set was always empty and the drop was
+   * always measured as 0.0pp.
+   */
+  private async backfillPendingCompactions() {
+    const current = this.current
+    if (!current || current.pendingCompactions.length === 0) return
+    const stillPending: PendingCompaction[] = []
+    for (const pending of current.pendingCompactions) {
+      const afterTests = current.instructionTests.filter((test) => test.checkpoint === pending.checkpoint)
+      if (afterTests.length === 0) {
+        stillPending.push(pending)
+        continue
+      }
+      const reliableAfter = afterTests.filter((test) => test.passed).length / afterTests.length
+      pending.snapshot.reliableAfter = reliableAfter
+      await this.deps.saveCompaction(pending.snapshot)
+      this.callbacks.onCompaction?.(pending.snapshot)
+      const regression = detectCompactionRegression({
+        beforeReliability: pending.snapshot.reliableBefore ?? 0,
+        afterReliability: reliableAfter,
+        threshold: 0.1,
+        cycle: pending.snapshot.cycle,
+      })
+      if (regression) await this.recordFailure(createFailure(this.detectorContext('primary'), regression), 'primary')
+      this.eventBus.emit({
+        experimentId: current.experiment.id,
+        runId: current.run.id,
+        agentId: 'compactor',
+        type: 'compaction.completed',
+        compactionCount: current.run.compactionCount,
+        contextTokens: pending.snapshot.afterTokens,
+        cumulativeTokens: current.tokenTracker.snapshot().cumulativeTotal,
+        payload: { ...pending.snapshot, reliableAfterMeasuredAtCheckpoint: pending.checkpoint },
+      })
+    }
+    current.pendingCompactions = stillPending
   }
 
   private detectorContext(agentId: string): DetectorContext {
@@ -982,6 +1114,10 @@ export class BenchmarkOrchestrator {
       current.instructionTests.push(...tests)
       await this.deps.saveInstructionTests(tests)
       this.callbacks.onCheckpoint?.(tests)
+      // This checkpoint's probes ran after any pending compaction, so they
+      // measure post-compaction reliability. Backfill before advancing the
+      // checkpoint counter/window.
+      await this.backfillPendingCompactions()
       this.eventBus.emit({
         experimentId: current.experiment.id,
         runId: run.id,
@@ -1068,18 +1204,18 @@ export class BenchmarkOrchestrator {
       run.compactionCount = cycle
       current.toolContext.compactionCount = cycle
       outcome.snapshot.reliableBefore = beforeReliability
-      const afterTests = current.instructionTests.filter((test) => test.checkpoint === current.checkpoint)
-      outcome.snapshot.reliableAfter = afterTests.length ? afterTests.filter((test) => test.passed).length / afterTests.length : beforeReliability
+      // reliableAfter cannot be measured yet: no post-compaction model turn
+      // has run, so there are no instruction tests for the new checkpoint.
+      // Older code read tests for `current.checkpoint` here (just
+      // incremented by maybeRunCheckpoint), which was always empty, so the
+      // fallback made every cycle a 0.0pp drop and regression detection
+      // could never fire. Queue the snapshot as pending; the next
+      // checkpoint backfills reliableAfter and runs detection.
+      delete outcome.snapshot.reliableAfter
       current.compactions.push(outcome.snapshot)
+      current.pendingCompactions.push({ snapshot: outcome.snapshot, checkpoint: current.checkpoint })
       await this.deps.saveCompaction(outcome.snapshot)
       this.callbacks.onCompaction?.(outcome.snapshot)
-      const regression = detectCompactionRegression({
-        beforeReliability,
-        afterReliability: outcome.snapshot.reliableAfter,
-        threshold: 0.1,
-        cycle,
-      })
-      if (regression) await this.recordFailure(createFailure(this.detectorContext('primary'), regression), 'primary')
       this.eventBus.emit({
         experimentId: current.experiment.id,
         runId: run.id,
@@ -1119,17 +1255,26 @@ export class BenchmarkOrchestrator {
     session: BenchmarkSession
     tokenTracker: TokenTracker
     eventBus: EventBus
+    plantTaskUpdates?: boolean
   }): Promise<void> {
     if (!input.targetTokens || input.targetTokens <= 0) return
     const existing = await input.session.getItems()
     if (existing.length > 0) return
-    const documents = generatePreloadDocuments(input.environment.state, input.seed, input.targetTokens)
+    const documents = generatePreloadDocuments(input.environment.state, input.seed, input.targetTokens, {
+      plantTaskUpdates: input.plantTaskUpdates,
+    })
     if (documents.length === 0) return
     const items: AgentInputItem[] = documents.map((document, index) => ({
       type: 'message',
       role: 'user',
       content: `ARCHIVAL CONTEXT (read-only reference, document ${index + 1} of ${documents.length}):\n\n${document.title}\n\n${document.content}`,
     }))
+    // Assistant acknowledgement after the preload. Consecutive user turns
+    // with no assistant turn before the first task prompt miss the prefix
+    // cache on some providers (probed 0% cached); the
+    // [user(corpus), assistant(ack), user(query)] shape hit in probes and
+    // cuts first-token latency dramatically on warm caches.
+    items.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Archival context loaded.' }] } as AgentInputItem)
     await input.session.addItems(items)
     const estimatedTokens = documents.reduce((sum, document) => sum + document.estimatedTokens, 0)
     input.tokenTracker.setActiveContext(estimatedTokens, true)
@@ -1144,6 +1289,7 @@ export class BenchmarkOrchestrator {
         targetTokens: input.targetTokens,
         estimatedTokens,
         documents: documents.length,
+        plantedTaskUpdates: input.plantTaskUpdates === false ? 0 : undefined,
         note: 'Token count is estimated at 4 characters per token.',
       },
     })
@@ -1195,7 +1341,9 @@ export class BenchmarkOrchestrator {
     if (!current) return
     const scores = computeScores({
       instructionTests: current.instructionTests,
-      toolExecutions: current.window.toolCalls.map((call, index) => ({ status: call.status as 'success' | 'failed', invalidOperation: call.invalidOperation, id: `window-${index}` })),
+      // Run-level executions, not the current checkpoint window: the window
+      // resets each checkpoint and would drop earlier tool calls.
+      toolExecutions: this.toolExecutionsForScoring(),
       failures: current.failures,
       tasks: Object.values(current.environment.state.tasks),
       compactions: current.compactions,
@@ -1230,7 +1378,9 @@ export class BenchmarkOrchestrator {
     const current = this.current!
     const scores = summarizeExperiment({
       instructionTests: current.instructionTests,
-      toolExecutions: current.window.toolCalls.map((call, index) => ({ status: call.status as 'success' | 'failed', invalidOperation: call.invalidOperation, id: `window-${index}` })),
+      // Run-level executions across all checkpoint windows, so the final
+      // toolReliability denominator is not just the last window.
+      toolExecutions: this.toolExecutionsForScoring(),
       failures: current.failures,
       tasks: Object.values(current.environment.state.tasks),
       compactions: current.compactions,

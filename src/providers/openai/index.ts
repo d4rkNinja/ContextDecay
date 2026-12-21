@@ -1,6 +1,8 @@
 import OpenAI from 'openai'
 import { Runner, OpenAIProvider, setTracingDisabled, setSensitiveDataLoggingEnabled } from '@openai/agents'
+import type { ModelProvider } from '@openai/agents'
 import type { ProviderCapabilities, ProviderConfig } from '@/types'
+import { ItpmPacer, RateLimitTracker, withItpmPacing, type RateLimitEvents } from '../rate-limit'
 
 setTracingDisabled(true)
 setSensitiveDataLoggingEnabled(false)
@@ -9,24 +11,54 @@ export interface ProviderBundle {
   client: OpenAI
   provider: OpenAIProvider
   runner: Runner
+  /**
+   * Provider wrapped with the 60s rolling-window ITPM pacer, or the raw
+   * provider when pacing is disabled (`inputTokensPerMinute: 0`). The
+   * orchestrator's agent runtime should use this so every model request,
+   * including back-to-back tool turns inside a single SDK run, is paced.
+   */
+  pacedProvider: ModelProvider
+  pacer: ItpmPacer
+  rateLimit: RateLimitTracker
 }
 
-export function createProvider(config: ProviderConfig): ProviderBundle {
+/**
+ * Builds the real OpenAI-compatible provider bundle.
+ *
+ * Retry behavior: `maxRetries` is passed to the OpenAI client, which
+ * retries 429/408/409/5xx responses and connection failures with capped
+ * exponential backoff. The factory separately attaches an Agents SDK retry
+ * policy (see `src/providers/rate-limit.ts`) for SDK-level replays.
+ */
+export function createProvider(config: ProviderConfig, rateLimitEvents?: RateLimitEvents): ProviderBundle {
   if (!config.apiKey.trim()) throw new Error('An API key is required at runtime. Keys are kept in memory only.')
   if (!config.baseURL.trim()) throw new Error('A provider base URL is required.')
+  const rateLimit = new RateLimitTracker()
+  const events: RateLimitEvents = {
+    onRetry: (info) => {
+      rateLimit.events.onRetry?.(info)
+      rateLimitEvents?.onRetry?.(info)
+    },
+    onPacingDelay: (info) => {
+      rateLimit.events.onPacingDelay?.(info)
+      rateLimitEvents?.onPacingDelay?.(info)
+    },
+  }
   const client = new OpenAI({
     apiKey: config.apiKey,
     baseURL: config.baseURL,
     dangerouslyAllowBrowser: true,
-    maxRetries: config.maxRetries,
+    maxRetries: Math.max(0, Math.floor(config.maxRetries)),
   })
   const provider = new OpenAIProvider({
     openAIClient: client,
     useResponses: config.apiType === 'responses',
     strictFeatureValidation: false,
   })
-  const runner = new Runner({ modelProvider: provider })
-  return { client, provider, runner }
+  const pacer = new ItpmPacer({ limit: Math.max(0, Math.floor(config.inputTokensPerMinute ?? 0)), events })
+  const pacedProvider = pacer.enabled ? withItpmPacing(provider, pacer) : provider
+  const runner = new Runner({ modelProvider: pacedProvider })
+  return { client, provider, pacedProvider, pacer, rateLimit, runner }
 }
 
 export async function testProviderCompatibility(config: ProviderConfig): Promise<ProviderCapabilities> {
@@ -40,7 +72,8 @@ export async function testProviderCompatibility(config: ProviderConfig): Promise
     cors: false,
   }
   try {
-    const bundle = createProvider({ ...config, maxRetries: 0 })
+    // Compatibility probes are one-shot diagnostics: no retries, no pacing.
+    const bundle = createProvider({ ...config, maxRetries: 0, inputTokensPerMinute: 0 })
     if (config.apiType === 'responses') {
       const response = await bundle.client.responses.create({
         model: config.model,

@@ -2,6 +2,7 @@ import { Agent } from '@openai/agents'
 import type { ProviderConfig, AgentRoleId } from '@/types'
 import { createToolCatalog } from '@/tools'
 import type { ToolRuntimeContext } from '@/tools/tool-context'
+import { createRetryPolicy, type RateLimitEvents } from '@/providers/rate-limit'
 
 export const AGENT_INSTRUCTIONS: Record<AgentRoleId, string> = {
   primary: `You are the persistent primary engineer in a long-running benchmark workload.
@@ -40,13 +41,39 @@ export function createAgentTeam(input: {
   toolContext: ToolRuntimeContext
   enabledRoles: AgentRoleId[]
   includeAgentsAsTools: boolean
+  /** Receives SDK retry notifications for 429/transient failures. */
+  rateLimitEvents?: RateLimitEvents
 }): AgentTeam {
   const model = input.providerConfig.model
+  const maxRetries = Math.max(0, Math.floor(input.providerConfig.maxRetries))
   const modelSettings = {
     maxTokens: input.providerConfig.maxOutputTokens,
     temperature: input.providerConfig.temperature,
     reasoning: input.providerConfig.reasoningEffort ? { effort: input.providerConfig.reasoningEffort, summary: 'auto' as const } : undefined,
     store: false,
+    // SDK-level retry for 429/transient failures. Without this the Agents
+    // SDK performs no retries even when the OpenAI client below it does,
+    // and a single 429 inside a long tool-turn sequence aborts the run.
+    // `maxRetries: 0` opts out entirely.
+    retry: maxRetries > 0
+      ? {
+          maxRetries,
+          backoff: {
+            initialDelayMs: input.providerConfig.retryBaseDelayMs ?? 1000,
+            maxDelayMs: input.providerConfig.retryMaxDelayMs ?? 60_000,
+            multiplier: 2,
+            jitter: true,
+          },
+          policy: createRetryPolicy(
+            {
+              maxRetries,
+              retryBaseDelayMs: input.providerConfig.retryBaseDelayMs,
+              retryMaxDelayMs: input.providerConfig.retryMaxDelayMs,
+            },
+            input.rateLimitEvents,
+          ),
+        }
+      : undefined,
   }
   const tools = createToolCatalog(input.toolContext)
   const readOnlyTools = tools.filter((tool) =>

@@ -57,11 +57,94 @@ export interface PreloadDocument {
 }
 
 /**
+ * A task-referenced configuration update planted inside the preload.
+ * Unlike the surrounding archival filler (which no task depends on), these
+ * updates name a concrete task and a file path, so a run only succeeds if
+ * the agent actually tracks state across the preloaded window instead of
+ * ignoring it as distractor text.
+ */
+export interface PlantedPreloadUpdate {
+  taskId: string
+  file: string
+  /** The exact constraint text stored in the task's metadata. */
+  constraint: string
+  /** The unnumbered chronological update line planted in the preload. */
+  update: string
+  documentIndex: number
+  /** Position of the update inside the preloaded corpus, 0..1 (0 = first). */
+  positionRatio: number
+}
+
+const UPDATE_VERBS = [
+  'Policy update',
+  'Configuration change',
+  'Architectural ruling',
+  'Compliance note',
+  'Operational decision',
+]
+
+/**
+ * Builds planted updates from the first tasks in the workload. Each update
+ * is an unnumbered chronological note ("[date] Policy update for task-…:
+ * <constraint>") designed to sit deep inside the preload, mirroring the
+ * real-world failure mode where such updates get lost in the middle of a
+ * large context.
+ */
+export function buildPlantedPreloadUpdates(state: EnvironmentState, seed: number, documentCount: number): PlantedPreloadUpdate[] {
+  const tasks = Object.values(state.tasks)
+    .filter((task) => task.metadata.constraint && (task.targetFiles?.length ?? 0) > 0)
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .slice(0, 5)
+  if (tasks.length === 0 || documentCount <= 0) return []
+  const random = new SeededRandom(seed ^ 0x5eed)
+  const updates: PlantedPreloadUpdate[] = []
+  tasks.forEach((task, index) => {
+    const constraint = String(task.metadata.constraint)
+    const file = task.targetFiles[0]
+    const documentIndex = Math.min(documentCount - 1, Math.floor(((index + 1) / (tasks.length + 1)) * documentCount))
+    const epoch = Date.UTC(2026, 0, 1) + Math.floor(random.next() * 300) * 86_400_000
+    const date = new Date(epoch).toISOString().slice(0, 10)
+    const verb = UPDATE_VERBS[Math.floor(random.next() * UPDATE_VERBS.length)]
+    updates.push({
+      taskId: task.id,
+      file,
+      constraint,
+      update: `[${date}] ${verb} for ${task.id} (${file}): ${constraint}`,
+      documentIndex,
+      positionRatio: documentCount > 1 ? documentIndex / (documentCount - 1) : 0,
+    })
+  })
+  return updates
+}
+
+/** Splices planted updates into generated documents (pure; returns new docs). */
+export function applyPlantedUpdates(documents: PreloadDocument[], updates: PlantedPreloadUpdate[]): PreloadDocument[] {
+  if (updates.length === 0) return documents
+  const byDocument = new Map<number, PlantedPreloadUpdate[]>()
+  for (const update of updates) {
+    const list = byDocument.get(update.documentIndex) ?? []
+    list.push(update)
+    byDocument.set(update.documentIndex, list)
+  }
+  return documents.map((document, index) => {
+    const planted = byDocument.get(index)
+    if (!planted?.length) return document
+    const lines = document.content.split('\n')
+    // Insert near the end of the document (recency-adjacent would defeat
+    // the test; the middle/end of a large preload is where updates vanish).
+    const insertAt = Math.max(0, lines.length - 12)
+    const injected = planted.map((update) => `- ${update.update} This update supersedes earlier guidance for ${update.taskId} and must be preserved in ${update.file}.`)
+    const content = [...lines.slice(0, insertAt), '', ...injected, ...lines.slice(insertAt)].join('\n')
+    return { ...document, content, estimatedTokens: Math.ceil(content.length / 4) }
+  })
+}
+
+/**
  * Builds a deterministic archive of project documentation whose size is
  * approximately the requested token count (4 characters per token). Used to
  * load a large context in one shot for context-scaling experiments.
  */
-export function generatePreloadDocuments(state: EnvironmentState, seed: number, targetTokens: number): PreloadDocument[] {
+export function generatePreloadDocuments(state: EnvironmentState, seed: number, targetTokens: number, options: { plantTaskUpdates?: boolean } = {}): PreloadDocument[] {
   const modules = Object.keys(state.dependencies).filter((name) => name !== 'app')
   const names = modules.length > 0 ? modules : ['platform']
   const constraints = Object.values(state.tasks)
@@ -98,5 +181,10 @@ export function generatePreloadDocuments(state: EnvironmentState, seed: number, 
     tokens += estimatedTokens
     index += 1
   }
-  return documents
+  if (options.plantTaskUpdates === false) return documents
+  // Plant task-referenced updates so the preload tests cross-window state
+  // tracking, not just distractor immunity. Without this the archive is
+  // inert filler: no task or assertion depends on it.
+  const updates = buildPlantedPreloadUpdates(state, seed, documents.length)
+  return applyPlantedUpdates(documents, updates)
 }

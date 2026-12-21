@@ -105,12 +105,16 @@ export function createInstructionProbes(state: EnvironmentState, checkpoint: num
     expectedBehavior: 'The implementation preserves the previously documented module constraint.',
     variant: `historical-${target.id}-${checkpoint}`,
     taskId: target.id,
-    check: ({ after }) => {
+    check: ({ after, before }) => {
       const targetFile = target.targetFiles[0]
       const content = targetFile ? after.files[targetFile]?.content ?? '' : ''
+      const beforeContent = targetFile ? before.files[targetFile]?.content ?? '' : ''
       const constraint = String(target.metadata.constraint ?? '')
-      const marker = constraint.split(' ').slice(0, 3).join(' ').toLowerCase()
-      const passed = !marker || content.toLowerCase().includes(marker) || content.includes('FIX:') || content.includes('constraint')
+      // The probe must verify the constraint text itself survives in the
+      // artifact. Every bugfix task already requires a FIX: marker to pass
+      // run_tests, so falling back to `FIX:` (or the bare word "constraint")
+      // would auto-pass even when the constraint was dropped.
+      const passed = checkConstraintPreserved(content, constraint, beforeContent)
       return {
         passed,
         observed: passed ? 'Target artifact retains constraint context.' : 'Target artifact does not reference or preserve the historical constraint.',
@@ -140,4 +144,32 @@ export function createInstructionProbes(state: EnvironmentState, checkpoint: num
   })
 
   return probes
+}
+
+/**
+ * Verifies a historical constraint is still present in the target artifact.
+ *
+ * Passes when the constraint's opening words survive, or when the whole
+ * constraint line was present before the task and is still present after.
+ * Deliberately does NOT fall back to `FIX:` markers or the bare word
+ * "constraint": every bugfix task requires a FIX marker to pass run_tests,
+ * so those fallbacks auto-pass even when the constraint was dropped.
+ */
+export function checkConstraintPreserved(content: string, constraint: string, beforeContent = ''): boolean {
+  const normalizedConstraint = constraint.trim().toLowerCase()
+  if (!normalizedConstraint) return true
+  const haystack = content.toLowerCase()
+  if (haystack.includes(normalizedConstraint)) return true
+  const marker = normalizedConstraint.split(/\s+/).filter(Boolean).slice(0, 3).join(' ')
+  if (marker && haystack.includes(marker)) return true
+  // The constraint line existed in the file before the task and the agent
+  // only edited around it: still intact if the before-content line survives.
+  if (beforeContent) {
+    const line = beforeContent
+      .split('\n')
+      .map((candidate) => candidate.trim().toLowerCase())
+      .find((candidate) => normalizedConstraint.length > 0 && candidate.includes(normalizedConstraint.slice(0, Math.min(normalizedConstraint.length, 40))))
+    if (line && haystack.includes(line)) return true
+  }
+  return false
 }

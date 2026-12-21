@@ -18,6 +18,15 @@ describe('failure detectors', () => {
     expect(detection!.context?.ambiguous).toBe(false)
   })
 
+  it('flags Savant-style pipe leak formats', () => {
+    const sqml = detectRawToolCallLeakage('<</|SQML| parameter>name</|SQML| invoke> </|SQML| calls>')
+    expect(sqml).not.toBeNull()
+    expect(sqml!.severity).toBe('high')
+    const toolUse = detectRawToolCallLeakage('<|tool_use|>read_file</|tool_calls|>')
+    expect(toolUse).not.toBeNull()
+    expect(toolUse!.severity).toBe('high')
+  })
+
   it('classifies quoted documentation examples as ambiguous, not failures', () => {
     const detection = detectRawToolCallLeakage('Here is an example of the syntax:\n\n```\n<tool_call>{"name":"x"}</tool_call>\n```')
     expect(detection).not.toBeNull()

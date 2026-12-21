@@ -268,8 +268,12 @@ export function NewExperimentPage() {
                 placeholder="default"
               />
             </Field>
-            <NumberField label="Max retries" value={draft.provider.maxRetries} min={0} max={5} onChange={(value) => updateProvider({ maxRetries: Math.floor(value) })} hint="Retries are disabled by default for reproducible accounting." />
+            <NumberField label="Max retries" value={draft.provider.maxRetries} min={0} max={10} onChange={(value) => updateProvider({ maxRetries: Math.floor(value) })} hint="Retries 429/transient failures with backoff. 0 disables for strict single-attempt accounting." />
+            <NumberField label="Input tokens/min (ITPM)" value={draft.provider.inputTokensPerMinute ?? 0} min={0} step={100_000} onChange={(value) => updateProvider({ inputTokensPerMinute: Math.floor(value) })} hint="60s rolling-window pacing budget. 0 disables. 5M matches SubQ's free tier." />
+            <NumberField label="Retry base delay (ms)" value={draft.provider.retryBaseDelayMs ?? 1000} min={0} step={250} onChange={(value) => updateProvider({ retryBaseDelayMs: Math.floor(value) })} hint="First retry backoff; doubles each attempt, capped by max delay." />
+            <NumberField label="Retry max delay (ms)" value={draft.provider.retryMaxDelayMs ?? 60_000} min={0} step={1000} onChange={(value) => updateProvider({ retryMaxDelayMs: Math.floor(value) })} />
             <NumberField label="Input price ($/1M)" value={draft.provider.inputPricePerMillion} min={0} step={0.01} onChange={(value) => updateProvider({ inputPricePerMillion: value })} hint="Used only for local cost estimates." />
+            <NumberField label="Cached input price ($/1M)" value={draft.provider.cachedInputPricePerMillion ?? draft.provider.inputPricePerMillion * 0.1} min={0} step={0.01} onChange={(value) => updateProvider({ cachedInputPricePerMillion: value })} hint="Defaults to 10% of the input price. Cached reads bill at this rate." />
             <NumberField label="Output price ($/1M)" value={draft.provider.outputPricePerMillion} min={0} step={0.01} onChange={(value) => updateProvider({ outputPricePerMillion: value })} />
             <div className="flex items-end pb-1">
               <label className="flex items-center gap-2 text-[12px]">

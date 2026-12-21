@@ -16,12 +16,22 @@ export function createDefaultExperimentConfig(overrides: Partial<ExperimentConfi
       model: 'gpt-5.4-mini',
       apiType: 'responses',
       contextWindow: 400_000,
-      maxRetries: 0,
+      // Retries are on by default: 429s abort otherwise-sound long runs.
+      // Set to 0 for strict single-attempt accounting.
+      maxRetries: 3,
       reasoningEffort: 'medium',
       temperature: undefined,
-      maxOutputTokens: 4096,
+      maxOutputTokens: 16384,
       streaming: true,
+      // Rolling 60s input-token budget for pacing. 0 disables pacing.
+      // The 5M default matches SubQ's free tier: a 1M request can repeat
+      // roughly every 12s, 2M every 24s, 3.6M every 43s, instead of
+      // bursting into 429s. Raise it for paid tiers with a larger bucket.
+      inputTokensPerMinute: 5_000_000,
+      retryBaseDelayMs: 1000,
+      retryMaxDelayMs: 60_000,
       inputPricePerMillion: 0,
+      cachedInputPricePerMillion: undefined,
       outputPricePerMillion: 0,
     },
     compaction: {
@@ -71,6 +81,7 @@ export function createDefaultExperimentConfig(overrides: Partial<ExperimentConfi
     workloadScale: 1,
     workloadTargetTasks: 0,
     contextPreloadTokens: 0,
+    preloadPlantTaskUpdates: true,
     retainRawTranscripts: true,
     toolFailureRate: 0,
     pinnedInstructions: [...PINNED_INSTRUCTIONS],
@@ -97,6 +108,19 @@ export function experimentConfigForExport(config: ExperimentConfig): Omit<Experi
   }
 }
 
-export function estimateCost(inputTokens: number, outputTokens: number, inputPricePerMillion: number, outputPricePerMillion: number): number {
-  return (inputTokens / 1_000_000) * inputPricePerMillion + (outputTokens / 1_000_000) * outputPricePerMillion
+export function estimateCost(
+  inputTokens: number,
+  outputTokens: number,
+  inputPricePerMillion: number,
+  outputPricePerMillion: number,
+  cachedInputTokens = 0,
+  cachedInputPricePerMillion?: number,
+): number {
+  // Cached reads are billed at the cached rate, not the full input price.
+  // The cached price defaults to 10% of the uncached price, matching
+  // OpenAI's prompt-caching discount.
+  const cachedPrice = cachedInputPricePerMillion ?? inputPricePerMillion * 0.1
+  const cached = Math.min(Math.max(0, cachedInputTokens), Math.max(0, inputTokens))
+  const uncached = Math.max(0, inputTokens) - cached
+  return (uncached / 1_000_000) * inputPricePerMillion + (cached / 1_000_000) * cachedPrice + (outputTokens / 1_000_000) * outputPricePerMillion
 }

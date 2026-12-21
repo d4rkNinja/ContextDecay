@@ -28,10 +28,16 @@ export class TokenTracker {
   private activeContextEstimated = true
   private perAgent = new Map<string, AgentUsage>()
   private pricePerMillionInput: number
+  private pricePerMillionCachedInput: number
   private pricePerMillionOutput: number
 
-  constructor(options: { inputPricePerMillion?: number; outputPricePerMillion?: number } = {}) {
+  constructor(options: { inputPricePerMillion?: number; cachedInputPricePerMillion?: number; outputPricePerMillion?: number } = {}) {
     this.pricePerMillionInput = options.inputPricePerMillion ?? 0
+    // Cached reads bill at the cached rate (10% of the input price by
+    // default), not the full uncached price. Billing every input token at
+    // the full rate overstates multi-turn cost by 5x-10x once the prefix
+    // cache is warm.
+    this.pricePerMillionCachedInput = options.cachedInputPricePerMillion ?? this.pricePerMillionInput * 0.1
     this.pricePerMillionOutput = options.outputPricePerMillion ?? 0
   }
 
@@ -41,7 +47,10 @@ export class TokenTracker {
     this.cachedInput += delta.cachedInputTokens
     this.reasoning += delta.reasoningTokens
     this.modelCalls += 1
-    this.estimatedCostUsd += (delta.inputTokens / 1_000_000) * this.pricePerMillionInput
+    const cached = Math.min(Math.max(0, delta.cachedInputTokens), Math.max(0, delta.inputTokens))
+    const uncached = Math.max(0, delta.inputTokens) - cached
+    this.estimatedCostUsd += (uncached / 1_000_000) * this.pricePerMillionInput
+    this.estimatedCostUsd += (cached / 1_000_000) * this.pricePerMillionCachedInput
     this.estimatedCostUsd += (delta.outputTokens / 1_000_000) * this.pricePerMillionOutput
     const agent = this.perAgent.get(agentId) ?? {
       agentId,
