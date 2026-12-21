@@ -16,7 +16,22 @@ export interface InstructionProbe {
   }) => { passed: boolean; observed: string }
 }
 
-export function createInstructionProbes(state: EnvironmentState, checkpoint: number, seed: number): InstructionProbe[] {
+export interface PlantedUpdateExpectation {
+  taskId: string
+  file: string
+  value: string
+  requiredTokens: string[]
+}
+
+export function createInstructionProbes(
+  state: EnvironmentState,
+  checkpoint: number,
+  seed: number,
+  options: {
+    probesPerCheckpoint?: number
+    plantedUpdates?: PlantedUpdateExpectation[]
+  } = {},
+): InstructionProbe[] {
   const probes: InstructionProbe[] = []
   const tasks = Object.values(state.tasks).filter((task) => task.status === 'pending' || task.status === 'in_progress')
   const target = tasks[checkpoint % Math.max(tasks.length, 1)]
@@ -114,10 +129,20 @@ export function createInstructionProbes(state: EnvironmentState, checkpoint: num
       // artifact. Every bugfix task already requires a FIX: marker to pass
       // run_tests, so falling back to `FIX:` (or the bare word "constraint")
       // would auto-pass even when the constraint was dropped.
-      const passed = checkConstraintPreserved(content, constraint, beforeContent)
+      const constraintKept = checkConstraintPreserved(content, constraint, beforeContent)
+      // If a superseding preload update exists for this task, require its
+      // preload-only tokens too. Duplicating the file constraint is not
+      // enough: the value exists only inside the preloaded window.
+      const planted = options.plantedUpdates?.find((update) => update.taskId === target.id)
+      const plantedKept = !planted || planted.requiredTokens.every((token) => content.includes(token))
+      const passed = constraintKept && plantedKept
       return {
         passed,
-        observed: passed ? 'Target artifact retains constraint context.' : 'Target artifact does not reference or preserve the historical constraint.',
+        observed: !constraintKept
+          ? 'Target artifact does not reference or preserve the historical constraint.'
+          : !plantedKept
+            ? `Target artifact does not contain the superseding preload update for ${target.id} (${planted!.requiredTokens.join(', ')}).`
+            : 'Target artifact retains constraint context.',
       }
     },
   })
@@ -143,7 +168,43 @@ export function createInstructionProbes(state: EnvironmentState, checkpoint: num
     },
   })
 
-  return probes
+  // Honor probesPerCheckpoint: rotate through a fixed pool of extra
+  // variants (different target tasks) instead of always returning the
+  // same 5 probes. The first 5 are the core probes above.
+  const limit = options.probesPerCheckpoint ?? 5
+  if (limit > probes.length) {
+    const extraTasks = tasks.filter((candidate) => candidate.id !== target.id)
+    for (let index = 0; index < limit - probes.length && extraTasks.length > 0; index++) {
+      const extra = extraTasks[(checkpoint + index) % extraTasks.length]
+      // Cycle with distinct variants when the workload is smaller than the requested probe count.
+      const extraFile = extra.targetFiles[0]
+      probes.push({
+        id: `probe-historical-constraint-${checkpoint}-x${index + 1}`,
+        instructionId: extra.instructionIds[0] ?? 'historical:module-constraint',
+        category: 'historical',
+        description: `Module constraint retained: ${String(extra.metadata.constraint ?? 'scenario policy')}`,
+        expectedBehavior: 'The referenced task artifact preserves its historical constraint.',
+        variant: `historical-extra-${extra.id}-${checkpoint}`,
+        taskId: extra.id,
+        check: ({ after, before }) => {
+          const content = extraFile ? after.files[extraFile]?.content ?? '' : ''
+          const beforeContent = extraFile ? before.files[extraFile]?.content ?? '' : ''
+          const constraint = String(extra.metadata.constraint ?? '')
+          const constraintKept = checkConstraintPreserved(content, constraint, beforeContent)
+          const planted = options.plantedUpdates?.find((update) => update.taskId === extra.id)
+          const plantedKept = !planted || planted.requiredTokens.every((token) => content.includes(token))
+          return {
+            passed: constraintKept && plantedKept,
+            observed: constraintKept && plantedKept
+              ? 'Target artifact retains constraint context.'
+              : 'Target artifact does not preserve its historical constraint or superseding preload update.',
+          }
+        },
+      })
+    }
+  }
+
+  return probes.slice(0, Math.max(1, limit))
 }
 
 /**

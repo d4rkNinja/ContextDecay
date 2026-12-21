@@ -73,6 +73,14 @@ export interface PlantedPreloadUpdate {
   documentIndex: number
   /** Position of the update inside the preloaded corpus, 0..1 (0 = first). */
   positionRatio: number
+  /**
+   * Superseding value that exists ONLY in this preload update (not in the
+   * task description or the file header). A run can only apply it by
+   * actually tracking state across the preloaded window.
+   */
+  value: string
+  /** Distinctive tokens the probe requires in the target file (`PRELOAD-UPDATE-<task>=…`). */
+  requiredTokens: string[]
 }
 
 const UPDATE_VERBS = [
@@ -105,13 +113,21 @@ export function buildPlantedPreloadUpdates(state: EnvironmentState, seed: number
     const epoch = Date.UTC(2026, 0, 1) + Math.floor(random.next() * 300) * 86_400_000
     const date = new Date(epoch).toISOString().slice(0, 10)
     const verb = UPDATE_VERBS[Math.floor(random.next() * UPDATE_VERBS.length)]
+    // Superseding value: generated from the seed, present only here. The
+    // probe requires BOTH tokens in the file after the task, so a model
+    // that ignores the preload (and only echoes the file constraint) fails.
+    const nonce = `PU-${String(Math.floor(random.next() * 900_000) + 100_000)}`
+    const value = `${nonce}-${task.id.toUpperCase()}`
+    const requiredTokens = [`PRELOAD-UPDATE-${task.id.toUpperCase()}`, value]
     updates.push({
       taskId: task.id,
       file,
       constraint,
-      update: `[${date}] ${verb} for ${task.id} (${file}): ${constraint}`,
+      update: `[${date}] ${verb} for ${task.id} (${file}): ${constraint} Superseding value: ${requiredTokens[0]}=${value}. Record this marker in ${file} when you complete ${task.id}; it supersedes earlier guidance.`,
       documentIndex,
       positionRatio: documentCount > 1 ? documentIndex / (documentCount - 1) : 0,
+      value,
+      requiredTokens,
     })
   })
   return updates

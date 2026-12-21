@@ -152,6 +152,29 @@ beforeEach(async () => {
     summary: summary(),
   }
   await db.experiments.put(experiment)
+  await db.runs.put({
+    id: 'run-1',
+    experimentId: EXPERIMENT_ID,
+    trial: 0,
+    status: 'completed',
+    startedAt: 1000,
+    endedAt: 2000,
+    step: 3,
+    modelCalls: 10,
+    toolCalls: 20,
+    cumulativeInputTokens: 6000,
+    cumulativeOutputTokens: 300,
+    cachedInputTokens: 100,
+    reasoningTokens: 0,
+    compactionCount: 1,
+    failureCount: 1,
+    estimatedCostUsd: 0.01,
+    sdkVersion: 'test',
+    scenarioVersion: 'test',
+    promptHash: 'x',
+    toolSchemaHash: 'x',
+    contextMeasurementMethod: 'provider-usage',
+  })
   await db.metric_samples.bulkPut([metric(0), metric(1), metric(2)])
   await db.benchmark_events.bulkPut([event(0), event(1), event(2)])
   await db.failures.put(failure())
@@ -219,5 +242,47 @@ describe('research exports', () => {
     const parsed = JSON.parse(artifact.content) as { provider: { apiKey: string }; seed: number }
     expect(parsed.provider.apiKey).toBe('[redacted]')
     expect(typeof parsed.seed).toBe('number')
+  })
+
+  it('scopes exports to the experiment runIds only', async () => {
+    // A stale run/event from another experiment must not leak in.
+    await db.runs.put({
+      id: 'run-stale',
+      experimentId: EXPERIMENT_ID,
+      trial: 0,
+      status: 'completed',
+      startedAt: 500,
+      step: 1,
+      modelCalls: 1,
+      toolCalls: 1,
+      cumulativeInputTokens: 10,
+      cumulativeOutputTokens: 1,
+      cachedInputTokens: 0,
+      reasoningTokens: 0,
+      compactionCount: 0,
+      failureCount: 0,
+      estimatedCostUsd: 0,
+      sdkVersion: 'test',
+      scenarioVersion: 'test',
+      promptHash: 'x',
+      toolSchemaHash: 'x',
+      contextMeasurementMethod: 'provider-usage',
+    })
+    await db.benchmark_events.put({
+      id: 'event-stale',
+      experimentId: EXPERIMENT_ID,
+      runId: 'run-stale',
+      agentId: 'primary',
+      sequence: 99,
+      timestamp: 999,
+      type: 'agent.message',
+      compactionCount: 0,
+      payload: { text: 'STALE-EVENT-MARKER' },
+    })
+    const artifact = await buildExport(EXPERIMENT_ID, 'json')
+    expect(artifact.content).not.toContain('STALE-EVENT-MARKER')
+    const parsed = JSON.parse(artifact.content) as { runs: Array<{ id: string }>; events: Array<{ id: string }> }
+    expect(parsed.runs.map((run) => run.id)).toEqual(['run-1'])
+    expect(parsed.events.map((event) => event.id)).not.toContain('event-stale')
   })
 })

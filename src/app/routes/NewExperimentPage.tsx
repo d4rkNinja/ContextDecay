@@ -4,6 +4,7 @@ import {
   ClipboardCopy,
   Eye,
   EyeOff,
+  Flame,
   FlaskConical,
   Loader2,
   Play,
@@ -11,6 +12,7 @@ import {
   Upload,
   Zap,
 } from 'lucide-react'
+import { applyHeavyLoadPreset } from '@/config/defaults'
 import { useExperimentStore } from '@/stores/experiment-store'
 import { testProviderCompatibility } from '@/providers/openai'
 import { redactedConfig } from '@/reports/export'
@@ -164,6 +166,15 @@ export function NewExperimentPage() {
     setTimeout(() => setCopied(false), 1500)
   }
 
+  const applyPreset = () => {
+    const preset = applyHeavyLoadPreset(draft)
+    updateDraft({
+      ...preset,
+      provider: { ...preset.provider, apiKey: draft.provider.apiKey },
+    })
+    setValidation({ errors: [], warnings: ['Heavy-load preset applied: 3.6M preload, compaction at 3.9M, cost limit removed (∞). Check Context window ≥ 4M before running.'] })
+  }
+
   const importConfiguration = async (file: File) => {
     const text = await file.text()
     try {
@@ -200,6 +211,9 @@ export function NewExperimentPage() {
             </Button>
             <Button variant="outline" size="sm" onClick={() => void copyConfiguration()}>
               {copied ? <Check className="h-3.5 w-3.5" /> : <ClipboardCopy className="h-3.5 w-3.5" />} {copied ? 'Copied' : 'Copy configuration'}
+            </Button>
+            <Button variant="outline" size="sm" onClick={applyPreset} title="3.6M preload, compaction at 3.9M, token budgets instead of cost cap">
+              <Flame className="h-3.5 w-3.5" /> Heavy-load preset
             </Button>
           </div>
         </div>
@@ -343,8 +357,7 @@ export function NewExperimentPage() {
               </Field>
               <NumberField label="Random seed" value={draft.seed} onChange={(value) => updateDraft({ seed: Math.floor(value) })} hint="Same seed + config = equivalent workload." />
               <NumberField label="Independent trials" value={draft.trials} min={1} max={10} onChange={(value) => updateDraft({ trials: Math.floor(value) })} />
-              <NumberField label="Agents per trial" value={draft.agentsPerTrial} min={1} max={7} onChange={(value) => updateDraft({ agentsPerTrial: Math.floor(value) })} />
-              <LimitField label="Max turns per agent run" value={draft.budgets.maxTurnsPerRun} min={2} max={100} unlimitedDefault={24} onChange={(value) => updateBudgets({ maxTurnsPerRun: Math.floor(value) })} hint="Unlimited lets one SDK run continue until the model stops or you press Stop." />
+              <LimitField label="Max turns per agent run" value={draft.budgets.maxTurnsPerRun} min={2} max={100} unlimitedDefault={24} onChange={(value) => updateBudgets({ maxTurnsPerRun: Math.floor(value) })} hint="Runs are chunked (max 12 turns) even when unlimited, so checkpoints and budgets always execute between chunks." />
               <LimitField label="Tool-call budget" value={draft.budgets.maxToolCalls} min={10} step={50} unlimitedDefault={5000} onChange={(value) => updateBudgets({ maxToolCalls: Math.floor(value) })} />
             </CardContent>
           </Card>
@@ -360,6 +373,8 @@ export function NewExperimentPage() {
                   <option value="800000">800K tokens</option>
                   <option value="1000000">1M tokens</option>
                   <option value="2000000">2M tokens</option>
+                  <option value="3000000">3M tokens</option>
+                  <option value="3600000">3.6M tokens (max load)</option>
                 </Select>
               </Field>
               <div className="grid grid-cols-2 gap-2">
@@ -553,5 +568,19 @@ function validateDraft(draft: ReturnType<typeof useExperimentStore.getState>['dr
     warnings.push('No token, call, time or cost limit is set. The run continues until the workload target or a manual Stop.')
   }
   if (draft.trials > 1) warnings.push('Multiple trials run sequentially in one browser session; keep the tab open.')
+  // Traps observed in real runs: unlimited turns starve checkpoints/budgets,
+  // and a tiny cost cap kills free-tier runs (input price is usually 0, so
+  // the estimate is driven only by cached/output tokens).
+  if (draft.budgets.maxTurnsPerRun === 0) warnings.push('Max turns per agent run is unlimited: runs are chunked at 12 turns so checkpoints still fire, but set a finite value (8–24) for predictable probe cadence.')
+  if (draft.budgets.maxEstimatedCostUsd > 0 && draft.budgets.maxEstimatedCostUsd < 5 && draft.provider.inputPricePerMillion === 0) {
+    warnings.push(`Cost limit ($${draft.budgets.maxEstimatedCostUsd}) will stop the run based only on cached/output tokens (input price is $0), which killed prior 1.75M runs at max-cost. Set cost to ∞ and bound with Max model calls / Max cumulative tokens instead.`)
+  }
+  if (draft.provider.maxOutputTokens > 32768) warnings.push(`Max output tokens (${draft.provider.maxOutputTokens.toLocaleString()}) is very large; heavy turns can burn minutes on reasoning. 8192–16384 is safer for large-context runs.`)
+  if (draft.contextPreloadTokens > 0 && draft.checkpoints.tokenInterval < 100_000) {
+    warnings.push(`Checkpoint token interval (${draft.checkpoints.tokenInterval.toLocaleString()}) is far below the preload (~${draft.contextPreloadTokens.toLocaleString()}): token checkpoints are now relative to the last checkpoint, but 250K–500K gives meaningful cadence at this scale.`)
+  }
+  if (draft.compaction.mode === 'none' && draft.contextPreloadTokens > 0) {
+    warnings.push('Compaction is disabled with a large preload: context only grows during the run. Enable model-summary/sliding-window with a fixed token threshold to exercise compaction.')
+  }
   return { errors, warnings }
 }

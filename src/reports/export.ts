@@ -40,7 +40,23 @@ export async function gatherExperimentBundle(experimentId: string): Promise<Expe
     db.instruction_tests.where('experimentId').equals(experimentId).toArray(),
     db.metric_samples.where('experimentId').equals(experimentId).toArray(),
   ])
-  return { experiment, runs, events, failures, compactions, instructionTests, metrics, exportedAt: Date.now() }
+  // Only runs belonging to this experiment record. Runs from earlier
+  // experiments that share the id namespace must never leak into an
+  // export, and rows without a runId are dropped with them.
+  const runIds = new Set((experiment.runIds ?? []).filter(Boolean))
+  const scopedRuns = runs.filter((run) => runIds.size === 0 || runIds.has(run.id))
+  const scopedRunIds = new Set(scopedRuns.map((run) => run.id))
+  const inScope = (value: unknown) => typeof value === 'string' && scopedRunIds.has(value)
+  return {
+    experiment,
+    runs: scopedRuns,
+    events: events.filter((event) => inScope((event as { runId?: unknown }).runId)),
+    failures: failures.filter((failure) => inScope(failure.runId)),
+    compactions: compactions.filter((compaction) => inScope(compaction.runId)),
+    instructionTests: instructionTests.filter((test) => inScope(test.runId)),
+    metrics: metrics.filter((metric) => inScope(metric.runId)),
+    exportedAt: Date.now(),
+  }
 }
 
 export function redactSecrets(value: unknown): unknown {

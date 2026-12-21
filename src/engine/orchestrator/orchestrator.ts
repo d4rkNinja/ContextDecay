@@ -14,7 +14,7 @@ import type {
   WorkspaceSnapshot,
 } from '@/types'
 import { createScenarioEnvironment, replenishScenarioWorkload, SCENARIO_VERSIONS } from '@/environment/scenarios'
-import { generatePreloadDocuments } from '@/environment/scenarios/preload'
+import { applyPlantedUpdates, buildPlantedPreloadUpdates, generatePreloadDocuments } from '@/environment/scenarios/preload'
 import { VirtualEnvironment } from '@/environment/state-machine/environment'
 import { createInstructionProbes, type InstructionProbe } from '@/environment/scenarios/instructions'
 import { createAgentTeam, type AgentTeam } from '@/agents/factory'
@@ -121,6 +121,12 @@ export class BenchmarkOrchestrator {
     toolContext: ToolRuntimeContext
     window: WindowState
     checkpoint: number
+    /** Active context at run start (incl. preload); token checkpoints are relative to it. */
+    baselineActiveContext: number
+    /** Active context at the last checkpoint; token checkpoints fire every interval above it. */
+    lastCheckpointActiveContext: number
+    /** Planted preload updates (task, file, superseding value) for probe verification. */
+    plantedUpdates: Array<{ taskId: string; file: string; value: string; requiredTokens: string[] }>
     actionCount: number
     recentToolKeys: string[]
     recentStateHashes: string[]
@@ -381,7 +387,9 @@ export class BenchmarkOrchestrator {
       toolCalls: [],
       // Queue probes immediately so the first checkpoint can actually evaluate
       // retention instead of testing an empty window.
-      probes: createInstructionProbes(environment.state, 0, config.seed),
+      probes: createInstructionProbes(environment.state, 0, config.seed, {
+        probesPerCheckpoint: config.checkpoints.probesPerCheckpoint,
+      }),
       startedAt: Date.now(),
     }
 
@@ -398,6 +406,9 @@ export class BenchmarkOrchestrator {
       toolContext,
       window,
       checkpoint: 0,
+      baselineActiveContext: 0,
+      lastCheckpointActiveContext: 0,
+      plantedUpdates: [],
       actionCount: 0,
       recentToolKeys: [],
       recentStateHashes: [],
@@ -581,7 +592,10 @@ export class BenchmarkOrchestrator {
           const stream = await provider.runner.run(team.primary, input, {
             stream: true,
             session: getSession('primary'),
-            maxTurns: turnLimit(config.budgets.maxTurnsPerRun),
+            // Chunked even when the user sets no turn limit: checkpoints,
+            // budgets, and compaction only run between outer runs, so an
+            // unbounded SDK run starves every probe and stop condition.
+            maxTurns: effectiveMaxTurns(config.budgets.maxTurnsPerRun),
             signal: this.abortController.signal,
           })
           for await (const event of stream) {
@@ -594,7 +608,7 @@ export class BenchmarkOrchestrator {
         } else {
           const result = await provider.runner.run(team.primary, input, {
             session: getSession('primary'),
-            maxTurns: turnLimit(config.budgets.maxTurnsPerRun),
+            maxTurns: effectiveMaxTurns(config.budgets.maxTurnsPerRun),
             signal: this.abortController.signal,
           })
           const usage = result.state.usage
@@ -719,7 +733,7 @@ export class BenchmarkOrchestrator {
           severity: isRateLimited ? 'warning' : 'error',
           compactionCount: run.compactionCount,
           payload: isRateLimited
-            ? { message: 'Model request rate-limited after provider retries; continuing after backoff.', error: requestRecord.error, status: retryStatus }
+            ? { message: 'Model request rate-limited after provider retries; continuing after backoff.', error: requestRecord.error, status: retryStatus, retries: this.current?.rateLimit?.snapshot().retries ?? 0, pacingDelays: this.current?.rateLimit?.snapshot().pacingDelays ?? 0, totalPacingWaitMs: this.current?.rateLimit?.snapshot().totalPacingWaitMs ?? 0 }
             : { message: 'Agent run failed', error: requestRecord.error },
         })
       } finally {
@@ -1067,7 +1081,11 @@ export class BenchmarkOrchestrator {
     if (!current) return
     const { config, run, environment, tokenTracker } = current
     const activeTokens = tokenTracker.snapshot().activeContext
-    const tokenDue = activeTokens > 0 && Math.floor(activeTokens / config.checkpoints.tokenInterval) > current.checkpoint
+    // Relative to the last checkpoint, not absolute: with a 1.75M preload
+    // the old absolute test (active/interval > checkpoint) fired once at
+    // the first post-run check and then never again.
+    const tokenInterval = config.checkpoints.tokenInterval
+    const tokenDue = tokenInterval > 0 && activeTokens - current.lastCheckpointActiveContext >= tokenInterval
     const stepDue = run.step > 0 && run.step % config.checkpoints.stepInterval === 0
     // Long single SDK runs may never cross a step or token boundary, so tool
     // activity also drives checkpoints.
@@ -1136,12 +1154,16 @@ export class BenchmarkOrchestrator {
     }
 
     current.checkpoint += 1
+    current.lastCheckpointActiveContext = activeTokens
     current.window = {
       checkpoint: current.checkpoint,
       startToolCalls: run.toolCalls,
       before: { state: beforeState },
       toolCalls: [],
-      probes: createInstructionProbes(environment.state, current.checkpoint, config.seed),
+      probes: createInstructionProbes(environment.state, current.checkpoint, config.seed, {
+        probesPerCheckpoint: config.checkpoints.probesPerCheckpoint,
+        plantedUpdates: current.plantedUpdates,
+      }),
       startedAt: Date.now(),
     }
   }
@@ -1257,13 +1279,36 @@ export class BenchmarkOrchestrator {
     eventBus: EventBus
     plantTaskUpdates?: boolean
   }): Promise<void> {
-    if (!input.targetTokens || input.targetTokens <= 0) return
+    if (!input.targetTokens || input.targetTokens <= 0) {
+      // No preload: baseline is whatever the session already holds (0 for a fresh run).
+      if (this.current) {
+        this.current.baselineActiveContext = input.tokenTracker.snapshot().activeContext
+        this.current.lastCheckpointActiveContext = this.current.baselineActiveContext
+      }
+      return
+    }
     const existing = await input.session.getItems()
     if (existing.length > 0) return
-    const documents = generatePreloadDocuments(input.environment.state, input.seed, input.targetTokens, {
-      plantTaskUpdates: input.plantTaskUpdates,
+    const rawDocuments = generatePreloadDocuments(input.environment.state, input.seed, input.targetTokens, {
+      plantTaskUpdates: false,
     })
-    if (documents.length === 0) return
+    if (rawDocuments.length === 0) return
+    const planted = input.plantTaskUpdates === false ? [] : buildPlantedPreloadUpdates(input.environment.state, input.seed, rawDocuments.length)
+    const documents = applyPlantedUpdates(rawDocuments, planted)
+    if (this.current) {
+      this.current.plantedUpdates = planted.map((update) => ({
+        taskId: update.taskId,
+        file: update.file,
+        value: update.value,
+        requiredTokens: update.requiredTokens,
+      }))
+      // Regenerate the queued probes now that superseding preload values
+      // exist, so checkpoint 0 verifies them instead of file duplicates.
+      this.current.window.probes = createInstructionProbes(input.environment.state, this.current.window.checkpoint, input.seed, {
+        probesPerCheckpoint: this.current.config.checkpoints.probesPerCheckpoint,
+        plantedUpdates: this.current.plantedUpdates,
+      })
+    }
     const items: AgentInputItem[] = documents.map((document, index) => ({
       type: 'message',
       role: 'user',
@@ -1278,6 +1323,10 @@ export class BenchmarkOrchestrator {
     await input.session.addItems(items)
     const estimatedTokens = documents.reduce((sum, document) => sum + document.estimatedTokens, 0)
     input.tokenTracker.setActiveContext(estimatedTokens, true)
+    if (this.current) {
+      this.current.baselineActiveContext = estimatedTokens
+      this.current.lastCheckpointActiveContext = estimatedTokens
+    }
     input.eventBus.emit({
       experimentId: input.experimentId,
       runId: input.run.id,
@@ -1289,7 +1338,8 @@ export class BenchmarkOrchestrator {
         targetTokens: input.targetTokens,
         estimatedTokens,
         documents: documents.length,
-        plantedTaskUpdates: input.plantTaskUpdates === false ? 0 : undefined,
+        plantedTaskUpdates: planted.length,
+        plantedTaskIds: planted.map((update) => update.taskId),
         note: 'Token count is estimated at 4 characters per token.',
       },
     })
@@ -1420,8 +1470,16 @@ export class BenchmarkOrchestrator {
   }
 }
 
-function turnLimit(value: number): number | undefined {
-  return value > 0 ? value : undefined
+/** Upper bound applied per SDK run even when the user sets no limit. */
+export const MAX_CHUNK_TURNS = 12
+
+/**
+ * Effective per-run turn cap. `0` (unlimited in the UI) still chunks at
+ * {@link MAX_CHUNK_TURNS} so checkpoints, probes, budgets, and compaction
+ * run regularly instead of starving inside one unbounded SDK run.
+ */
+export function effectiveMaxTurns(value: number): number {
+  return value > 0 ? Math.floor(value) : MAX_CHUNK_TURNS
 }
 
 function cachedTokens(details: unknown): number {

@@ -46,7 +46,7 @@ describe('historical constraint probe', () => {
 })
 
 describe('planted preload updates', () => {
-  it('plants task-referenced updates inside the preload corpus', () => {
+  it('plants superseding task-referenced updates inside the preload corpus', () => {
     const state = createScenarioEnvironment('software-engineering', 42)
     const documents = generatePreloadDocuments(state, 42, 20_000)
     const corpus = documents.map((document) => document.content).join('\n')
@@ -55,9 +55,47 @@ describe('planted preload updates', () => {
     for (const update of updates) {
       expect(corpus).toContain(update.taskId)
       expect(corpus).toContain(update.constraint)
+      // Superseding value exists only in the preload, and both required
+      // tokens are present in the planted line.
+      expect(corpus).toContain(update.value)
+      for (const token of update.requiredTokens) expect(corpus).toContain(token)
       expect(state.tasks[update.taskId]).toBeDefined()
       expect(String(state.tasks[update.taskId].metadata.constraint)).toBe(update.constraint)
+      expect(JSON.stringify(state.tasks[update.taskId])).not.toContain(update.value)
     }
+  })
+
+  it('probe requires superseding preload tokens, not just the file constraint', () => {
+    const env = new VirtualEnvironment(createScenarioEnvironment('software-engineering', 42))
+    const state = env.state
+    const updates = buildPlantedPreloadUpdates(state, 42, 6)
+    const update = updates[0]
+    expect(update).toBeDefined()
+    const probes = createInstructionProbes(state, 0, 42, {
+      plantedUpdates: updates.map((candidate) => ({ taskId: candidate.taskId, file: candidate.file, value: candidate.value, requiredTokens: candidate.requiredTokens })),
+    })
+    const probe = probes.find((candidate) => candidate.taskId === update.taskId && candidate.id.startsWith('probe-historical-constraint'))
+    expect(probe).toBeDefined()
+    const task = state.tasks[update.taskId]
+    // File still has the constraint but not the preload-only tokens: must fail.
+    const withoutMarker = probe!.check({ before: env.snapshot(), after: env.snapshot(), task, toolCalls: [] })
+    expect(withoutMarker.passed).toBe(false)
+    // Apply the preload update to the file: must pass.
+    const applied = env.snapshot()
+    applied.files[update.file].content += `\n// ${update.requiredTokens.join('=')}\n// ${update.value}\n`
+    const withMarker = probe!.check({ before: env.snapshot(), after: applied, task, toolCalls: [] })
+    expect(withMarker.passed).toBe(true)
+  })
+
+  it('honors probesPerCheckpoint beyond the core five', () => {
+    const state = createScenarioEnvironment('software-engineering', 42)
+    expect(createInstructionProbes(state, 0, 42, { probesPerCheckpoint: 5 })).toHaveLength(5)
+    expect(createInstructionProbes(state, 0, 42, { probesPerCheckpoint: 3 })).toHaveLength(3)
+    // Extra probes are added up to the requested count, capped by the
+    // distinct-task pool.
+    const eight = createInstructionProbes(state, 0, 42, { probesPerCheckpoint: 8 })
+    expect(eight.length).toBeGreaterThan(5)
+    expect(eight.length).toBeLessThanOrEqual(8)
   })
 
   it('can be disabled for a pure-noise control preload', () => {

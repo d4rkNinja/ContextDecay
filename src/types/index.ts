@@ -127,6 +127,11 @@ export interface ExperimentConfig {
   specialists: SpecialistConfig
   checkpoints: CheckpointConfig
   trials: number
+  /**
+   * @deprecated Retained for config compatibility only. The orchestrator's
+   * agent team is fixed (primary + enabled specialists); this field has no
+   * effect on execution and is no longer shown in the UI.
+   */
   agentsPerTrial: number
   workloadScale: number
   /** 0 keeps the static workload; a positive value appends tasks on demand until this target. */
